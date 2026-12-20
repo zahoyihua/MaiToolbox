@@ -505,17 +505,20 @@ fun ChartScreen(nav: NavController, songId: Int, level: Int) {
 /* ──────────────────────────── 屏幕 13b：谱面预览（外接 AWMC） ──────────────────────────── */
 
 /**
- * 谱面预览：内嵌 AWMC 的预览页（v.awmc.cc），按落雪曲目 ID 取谱。
+ * 谱面预览：内嵌落雪官方的谱面预览页（maimai.lxns.net/chart）。
  *
- * 外部页面要自己播放音源，所以关掉「必须有用户手势才播放」的限制；
- * 页面是第三方站点，加载失败时给一个「浏览器打开」的退路。
+ * 落雪用 chart_id 区分谱面：标准谱是 song_id，DX 谱是 song_id + 10000，宴会场大于 100000；
+ * difficulty 是 0..4，对应 BASIC / ADVANCED / EXPERT / MASTER / Re:MASTER。
+ * 页面不需要登录，谱面和音频直连 assets2；外部页面要播放音源，所以关掉手势限制。
  */
 @Composable
 fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
     val context = LocalContext.current
     var web by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    val chartKind = if (kind.equals("SD", true)) "standard" else "dx"
-    val url = "https://v.awmc.cc/?song=$song&kind=$chartKind&diff=$diff"
+    val isDx = !kind.equals("SD", true)
+    val chartId = if (isDx && song < 10000) song + 10000 else song
+    val difficulty = diff.coerceIn(0, 4)
+    val url = "https://maimai.lxns.net/chart?game=maimai&chart_id=$chartId&difficulty=$difficulty"
 
     DisposableEffect(Unit) {
         onDispose {
@@ -542,7 +545,7 @@ fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "谱面数据来源 AWMC",
+                    text = "谱面数据来源 落雪查分器",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -969,7 +972,7 @@ fun SongInfoScreen(store: AppStore, nav: NavController, title: String, type: Str
                             height = 44.dp,
                             onClick = {
                                 nav.navigate(
-                                    Routes.chartPreview(previewId, currentType, diffIndex + 2)
+                                    Routes.chartPreview(previewId, currentType, diffIndex)
                                 )
                             },
                             modifier = Modifier.fillMaxWidth()
