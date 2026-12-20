@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="referrer" content="no-referrer" />
+  <link rel="stylesheet" href="leaflet.css" />
+  <style>
+    html, body { height: 100%; width: 100%; margin: 0; padding: 0; background: #e9e6df; overflow: hidden; }
+    #map { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #e9e6df; }
+    .pin {
+      width: 34px; height: 34px; border-radius: 50% 50% 50% 4px;
+      transform: rotate(-45deg);
+      background: #e8467c;
+      border: 2px solid #ffffff;
+      box-shadow: 0 3px 10px rgba(0,0,0,.3);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .pin span {
+      transform: rotate(45deg);
+      color: #fff; font: 700 12px/1 -apple-system, "PingFang SC", sans-serif;
+    }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div id="status" style="display:none;position:absolute;z-index:9999;left:16px;bottom:120px;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,.86);font:11px/1.4 -apple-system,'PingFang SC',sans-serif;color:#333;max-width:70vw;word-break:break-all;"></div>
+<script>
+  window.onerror = function (msg) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = 'JS 错误：' + msg;
+  };
+</script>
+<script src="leaflet.js"></script>
+<script>
+  var statusEl = document.getElementById('status');
+  statusEl.textContent = (typeof L === 'undefined') ? 'Leaflet 没有加载' : 'Leaflet 已加载';
+  var map = L.map('map', {
+    zoomControl: false,
+    attributionControl: false,
+    preferCanvas: true
+  }).setView([31.2304, 121.4737], 12);
+
+  // 高德瓦片是 GCJ02，和 Nearcade 返回的坐标一致，不用纠偏。
+  var tiles = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+    subdomains: '1234',
+    maxZoom: 18,
+    minZoom: 3
+  }).addTo(map);
+
+  var tileLoaded = 0;
+  tiles.on('tileload', function (e) {
+    tileLoaded += 1;
+    var w = e.tile ? e.tile.naturalWidth : 0;
+    var h = e.tile ? e.tile.naturalHeight : 0;
+    statusEl.textContent = '瓦片 ' + tileLoaded + ' (' + w + 'x' + h + ') · ' +
+      map.getSize().x + 'x' + map.getSize().y + ' z' + map.getZoom();
+  });
+  tiles.on('tileerror', function (e) {
+    statusEl.textContent = '瓦片加载失败：' + (e.tile && e.tile.src ? e.tile.src.slice(0, 60) : '');
+  });
+
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  map.on('drag', function () {
+    if (window.MaiBridge) window.MaiBridge.onMapDrag();
+  });
+
+  var shopLayer = L.layerGroup().addTo(map);
+  var meMarker = null;
+
+  window.setCenter = function (lat, lng, zoom) {
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    map.setView([lat, lng], zoom || map.getZoom());
+    if (!meMarker) {
+      meMarker = L.circleMarker([lat, lng], {
+        radius: 7, color: '#ffffff', weight: 3,
+        fillColor: '#1a73e8', fillOpacity: 1
+      }).addTo(map);
+    } else {
+      meMarker.setLatLng([lat, lng]);
+    }
+  };
+
+  window.setShops = function (list) {
+    shopLayer.clearLayers();
+    (list || []).forEach(function (s) {
+      if (!s || !isFinite(s.lat) || !isFinite(s.lng)) return;
+      var icon = L.divIcon({
+        className: '',
+        html: '<div class="pin"><span>' + (s.machines || 1) + '</span></div>',
+        iconSize: [34, 34],
+        iconAnchor: [17, 34]
+      });
+      var marker = L.marker([s.lat, s.lng], { icon: icon }).addTo(shopLayer);
+      marker.bindTooltip(s.name || '', { direction: 'top', offset: [0, -28] });
+      marker.on('click', function () {
+        if (window.MaiBridge) window.MaiBridge.onMarker(String(s.id));
+      });
+    });
+  };
+
+  window.fitShops = function () {
+    var layers = shopLayer.getLayers();
+    if (!layers.length) return;
+    map.fitBounds(L.featureGroup(layers).getBounds().pad(0.15));
+  };
+
+  setTimeout(function () { map.invalidateSize(); }, 250);
+  setTimeout(function () { map.invalidateSize(); }, 1200);
+  window.addEventListener('resize', function () { map.invalidateSize(); });
+</script>
+</body>
+</html>
