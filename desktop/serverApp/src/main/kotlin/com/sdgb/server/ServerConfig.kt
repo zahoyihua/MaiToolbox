@@ -58,10 +58,14 @@ data class TlsConfig(
  * CoverBase=
  * ; 缓存有效期（小时）
  * TtlHours=24
- * ; 水鱼查分器的谱面数据（BPM / 谱师 / 音符数量 / 封面），留空用官方地址
- * DivingFishUrl=https://www.diving-fish.com/api/maimaidxprober/music_data
- * DivingFishCover=https://www.diving-fish.com/covers
- * DivingFishTtlHours=24
+ *
+ * [lxns]
+ * ; 落雪开发者密钥：开发者 API 的 Authorization 头直接放这个值，不加 Bearer
+ * DevKey=
+ * ; OAuth 应用（落雪开发者后台登记的回调地址）
+ * ClientId=
+ * ClientSecret=
+ * RedirectUri=http://127.0.0.1:8737/oauth/lxns/callback
  *
  * [nearcade]
  * ; 机厅地图 API（手机端地图页的数据来源）
@@ -91,12 +95,14 @@ data class ServerConfig(
     val songsCoverBase: String = "https://raw.githubusercontent.com/CrazyKidCN/maimaiDX-CN-songs-database/main/cover",
     /** 曲库缓存有效期（小时）。 */
     val songsTtlHours: Int = 24,
-    /** 水鱼查分器的谱面数据（BPM/谱师/音符数量/封面）。 */
-    val dfMusicUrl: String = "https://www.diving-fish.com/api/maimaidxprober/music_data",
-    /** 水鱼封面目录，`{id}.png`。 */
-    val dfCoverBase: String = "https://www.diving-fish.com/covers",
-    /** 水鱼数据缓存有效期（小时）。 */
-    val dfTtlHours: Int = 24,
+    /** 落雪开发者密钥（开发者 API 的 Authorization 值）。 */
+    val lxnsDevKey: String = "",
+    /** 落雪 OAuth 应用 ID。 */
+    val lxnsClientId: String = "",
+    /** 落雪 OAuth 应用密钥。 */
+    val lxnsClientSecret: String = "",
+    /** 落雪 OAuth 回调地址（要和开发者后台登记的一致）。 */
+    val lxnsRedirectUri: String = "http://127.0.0.1:8737/oauth/lxns/callback",
     /** Nearcade 地图 API 地址。 */
     val nearcadeBaseUrl: String = "https://nearcade.cn",
     /** Nearcade 令牌（nk_ 开头）；为空时地图页提示去配置。 */
@@ -195,12 +201,14 @@ data class ServerConfig(
                 ),
                 songsTtlHours = (opts["songs-ttl"] ?: env("MAI_SONGS_TTL")
                 ?: ini.str("songs", "ttlhours", "")).toIntOrNull()?.coerceIn(1, 24 * 30) ?: 24,
-                dfMusicUrl = opts["df-url"] ?: env("MAI_DF_URL")
-                ?: ini.str("songs", "divingfishurl", "https://www.diving-fish.com/api/maimaidxprober/music_data"),
-                dfCoverBase = opts["df-cover"] ?: env("MAI_DF_COVER")
-                ?: ini.str("songs", "divingfishcover", "https://www.diving-fish.com/covers"),
-                dfTtlHours = (opts["df-ttl"] ?: env("MAI_DF_TTL")
-                ?: ini.str("songs", "divingfishttlhours", "")).toIntOrNull()?.coerceIn(1, 24 * 30) ?: 24,
+                lxnsDevKey = opts["lxns-dev-key"] ?: env("MAI_LXNS_DEV_KEY")
+                ?: ini.str("lxns", "devkey", ""),
+                lxnsClientId = opts["lxns-client-id"] ?: env("MAI_LXNS_CLIENT_ID")
+                ?: ini.str("lxns", "clientid", ""),
+                lxnsClientSecret = opts["lxns-client-secret"] ?: env("MAI_LXNS_CLIENT_SECRET")
+                ?: ini.str("lxns", "clientsecret", ""),
+                lxnsRedirectUri = opts["lxns-redirect"] ?: env("MAI_LXNS_REDIRECT")
+                ?: ini.str("lxns", "redirecturi", "http://127.0.0.1:8737/oauth/lxns/callback"),
                 nearcadeBaseUrl = opts["nearcade-url"] ?: env("MAI_NEARCADE_URL")
                 ?: ini.str("nearcade", "baseurl", "https://nearcade.cn"),
                 nearcadeToken = opts["nearcade-token"] ?: env("MAI_NEARCADE_TOKEN")

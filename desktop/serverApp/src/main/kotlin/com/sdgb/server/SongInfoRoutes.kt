@@ -13,31 +13,33 @@ import java.nio.file.StandardCopyOption
 import java.text.Normalizer
 
 /**
- * 曲目详情（水鱼查分器的公开谱面数据）。
+ * 曲目详情（落雪查分器的公开谱面数据）。
  *
- * 国服曲库里只有曲名与等级，没有 BPM、谱师、音符数量；这些从水鱼的
- * `music_data` 补齐：电脑端下载一次缓存 24 小时，手机端按曲名查询。
- * 匹配用归一化曲名（忽略大小写、空格与全/半角），国服 1324 首里能对上 98% 以上。
+ * 国服曲库里只有曲名与等级，没有 BPM、谱师、音符数量；这些从落雪的
+ * `song/list?notes=true` 补齐：电脑端下载一次缓存 24 小时，手机端按曲名查询。
+ * 匹配用归一化曲名（忽略大小写、空格与全/半角）。
+ *
+ * 落雪的曲目 ID 同时也是谱面预览页和封面资源的 ID，所以一并回给手机端。
  */
 class SongInfoRoutes(private val ctx: ServerContext) {
 
     private companion object {
-        const val LXNS_SONG_LIST = "https://maimai.lxns.net/api/v0/maimai/song/list"
+        const val SONG_LIST = "https://maimai.lxns.net/api/v0/maimai/song/list?notes=true"
+        const val JACKET_BASE = "https://assets2.lxns.net/maimai/jacket"
     }
 
     private val http = ctx.http
-    private val cacheFile = File(ctx.config.dataDir, "divingfish-music.json")
-    private val coverDir = File(ctx.config.dataDir, "df-covers")
-    private val lxnsFile = File(ctx.config.dataDir, "lxns-songs.json")
+    private val cacheFile = File(ctx.config.dataDir, "lxns-songs.json")
+    private val jacketDir = File(ctx.config.dataDir, "lxns-jackets")
     private val lock = Any()
 
-    /** 归一化曲名 → 该曲名下的所有版本（SD / DX）。 */
+    /** 归一化曲名 → 落雪曲目。 */
     private var index: Map<String, List<JSONObject>> = emptyMap()
     private var indexStamp = -1L
 
-    /** 归一化曲名 → 落雪曲目 ID（谱面预览按落雪 ID 取谱）。 */
-    private var lxnsIndex: Map<String, Int> = emptyMap()
-    private var lxnsStamp = -1L
+    /** 版本号 → 版本名；分类代码 → 中文分类名。 */
+    private var versionNames: Map<Int, String> = emptyMap()
+    private var genreNames: Map<String, String> = emptyMap()
 
     fun handle(exchange: HttpExchange, path: String, method: String, user: UserDto?): Boolean {
         when (path) {
@@ -68,8 +70,8 @@ class SongInfoRoutes(private val ctx: ServerContext) {
         if (title.isBlank()) return http.error(exchange, 400, "缺少 title")
 
         val ensureError = ensureCache()
-        if (cacheFile.isFile.not()) {
-            return http.error(exchange, 502, ensureError ?: "水鱼数据不可用")
+        if (!cacheFile.isFile) {
+            return http.error(exchange, 502, ensureError ?: "落雪曲目数据不可用")
         }
         val map = indexSnapshot()
         val key = normalize(title)
@@ -83,20 +85,80 @@ class SongInfoRoutes(private val ctx: ServerContext) {
             )
             return
         }
-        val chosen = when {
-            type == "SD" -> candidates.firstOrNull { it.optString("type") == "SD" } ?: candidates.first()
-            type == "DX" -> candidates.firstOrNull { it.optString("type") == "DX" } ?: candidates.first()
-            else -> candidates.firstOrNull { it.optString("type") == "DX" } ?: candidates.first()
-        }
+        val chosen = candidates.first()
+        val id = chosen.optInt("id")
         http.respond(
             exchange, 200, JSONObject()
                 .put("ok", true)
                 .put("found", true)
                 .put("refreshError", ensureError ?: JSONObject.NULL)
-                .put("song", chosen)
-                .put("coverPath", Api.SONG_INFO_COVER + "?id=" + chosen.optString("id"))
-                .put("lxnsId", lxnsIdOf(title))
+                .put("song", convert(chosen, type))
+                .put("coverPath", Api.SONG_INFO_COVER + "?id=" + id)
+                .put("lxnsId", id)
         )
+    }
+
+    /**
+     * 把落雪曲目折成手机端已有的「水鱼式」结构，避免两边同时改协议：
+     * `basic_info`（艺术家/BPM/初出/发行）+ `level`/`ds`/`charts`。
+     */
+    private fun convert(song: JSONObject, type: String): JSONObject {
+        val (kind, diffs) = diffArray(song, type)
+        val levels = JSONArray()
+        val ds = JSONArray()
+        val charts = JSONArray()
+        for (i in 0 until diffs.length()) {
+            val d = diffs.optJSONObject(i) ?: continue
+            levels.put(d.optString("level"))
+            ds.put(d.optDouble("level_value", 0.0))
+            val notes = d.optJSONObject("notes")
+            charts.put(
+                JSONObject()
+                    .put(
+                        "notes", JSONArray().apply {
+                            put(notes?.optInt("tap") ?: 0)
+                            put(notes?.optInt("hold") ?: 0)
+                            put(notes?.optInt("slide") ?: 0)
+                            put(notes?.optInt("touch") ?: 0)
+                            put(notes?.optInt("break") ?: 0)
+                        }
+                    )
+                    .put(
+                        "charter",
+                        d.optString("note_designer").takeIf { it.isNotBlank() && it != "-" }.orEmpty()
+                    )
+            )
+        }
+        val genre = song.optString("genre")
+        return JSONObject().apply {
+            put("id", song.optInt("id").toString())
+            put("title", song.optString("title"))
+            put("type", kind)
+            put(
+                "basic_info", JSONObject()
+                    .put("artist", song.optString("artist"))
+                    .put("genre", genreNames[genre] ?: genre)
+                    .put("bpm", song.optInt("bpm"))
+                    .put("release_date", song.optString("release_date"))
+                    .put("from", versionNames[song.optInt("version")] ?: "")
+            )
+            put("level", levels)
+            put("ds", ds)
+            put("charts", charts)
+        }
+    }
+
+    /** 取标准 / DX 谱面；没有对应谱面时退到另一个。 */
+    private fun diffArray(song: JSONObject, type: String): Pair<String, JSONArray> {
+        val diffs = song.optJSONObject("difficulties")
+        val std = diffs?.optJSONArray("standard") ?: JSONArray()
+        val dx = diffs?.optJSONArray("dx") ?: JSONArray()
+        return when {
+            type == "SD" && std.length() > 0 -> "SD" to std
+            type == "DX" && dx.length() > 0 -> "DX" to dx
+            dx.length() > 0 -> "DX" to dx
+            else -> "SD" to std
+        }
     }
 
     /** 曲名归一化：去空格、统一全半角、转小写。 */
@@ -128,26 +190,26 @@ class SongInfoRoutes(private val ctx: ServerContext) {
 
     /** @return 本次刷新失败的说明；没刷新或成功为 null。 */
     private fun ensureCache(): String? = synchronized(lock) {
-        val ttlMs = ctx.config.dfTtlHours * 3600_000L
+        val ttlMs = ctx.config.songsTtlHours * 3600_000L
         val fresh = cacheFile.isFile && System.currentTimeMillis() - cacheFile.lastModified() < ttlMs
         if (fresh) return null
-        val tmp = File(cacheFile.parentFile, "divingfish-music.json.tmp")
+        val tmp = File(cacheFile.parentFile, "lxns-songs.json.tmp")
         return try {
-            val bytes = download(ctx.config.dfMusicUrl, 8 * 1024 * 1024)
-            val arr = JSONArray(String(bytes, Charsets.UTF_8))
-            if (arr.length() == 0) throw IllegalStateException("水鱼数据是空的")
+            val bytes = download(SONG_LIST, 16 * 1024 * 1024)
+            val songs = JSONObject(String(bytes, Charsets.UTF_8)).optJSONArray("songs")
+            if (songs == null || songs.length() == 0) throw IllegalStateException("落雪曲目列表是空的")
             tmp.writeBytes(bytes)
             Files.move(
                 tmp.toPath(), cacheFile.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
             )
             indexStamp = -1L
-            ctx.log("水鱼曲目数据已更新：${arr.length()} 条")
+            ctx.log("落雪曲目数据已更新：${songs.length()} 条")
             null
         } catch (e: Throwable) {
             runCatching { tmp.delete() }
             val message = e.message ?: e.toString()
-            ctx.log("水鱼曲目数据更新失败：$message")
+            ctx.log("落雪曲目数据更新失败：$message")
             if (cacheFile.isFile) null else message
         }
     }
@@ -155,73 +217,46 @@ class SongInfoRoutes(private val ctx: ServerContext) {
     private fun indexSnapshot(): Map<String, List<JSONObject>> {
         val stamp = cacheFile.lastModified()
         if (stamp == indexStamp) return index
-        val built = runCatching {
-            val arr = JSONArray(cacheFile.readText(Charsets.UTF_8))
-            val out = HashMap<String, MutableList<JSONObject>>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("title")
-                if (name.isBlank()) continue
-                out.getOrPut(normalize(name)) { mutableListOf() }.add(o)
-            }
-            out.mapValues { it.value.toList() }
-        }.getOrDefault(emptyMap())
-        index = built
-        indexStamp = stamp
-        return built
-    }
-
-    /* ─────────────────────────── 落雪曲目 ID ─────────────────────────── */
-
-    /**
-     * 谱面预览（v.awmc.cc）按落雪曲目 ID 取谱，和水鱼的 id 不是一套。
-     * 这里按归一化曲名把两边对上，对不上返回 0，界面上就不显示入口。
-     */
-    private fun lxnsIdOf(title: String): Int {
-        runCatching { ensureLxns() }
-        return lxnsSnapshot()[normalize(title)] ?: 0
-    }
-
-    private fun ensureLxns() = synchronized(lock) {
-        val ttlMs = ctx.config.dfTtlHours * 3600_000L
-        val fresh = lxnsFile.isFile && System.currentTimeMillis() - lxnsFile.lastModified() < ttlMs
-        if (fresh) return@synchronized
-        val tmp = File(lxnsFile.parentFile, "lxns-songs.json.tmp")
-        runCatching {
-            val bytes = download(LXNS_SONG_LIST, 8 * 1024 * 1024)
-            val songs = JSONObject(String(bytes, Charsets.UTF_8)).optJSONArray("songs")
-            if (songs == null || songs.length() == 0) throw IllegalStateException("落雪曲目列表是空的")
-            tmp.writeBytes(bytes)
-            Files.move(
-                tmp.toPath(), lxnsFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
-            )
-            lxnsStamp = -1L
-            ctx.log("落雪曲目列表已更新：${songs.length()} 条")
-        }.onFailure {
-            runCatching { tmp.delete() }
-            ctx.log("落雪曲目列表更新失败：${it.message}")
+        val root = runCatching {
+            JSONObject(cacheFile.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return index
+        val arr = root.optJSONArray("songs") ?: JSONArray()
+        val out = HashMap<String, MutableList<JSONObject>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("title")
+            if (name.isBlank() || o.optInt("id") <= 0) continue
+            out.getOrPut(normalize(name)) { mutableListOf() }.add(o)
         }
+        index = out.mapValues { it.value.toList() }
+        versionNames = buildVersionNames(root.optJSONArray("versions"))
+        genreNames = buildGenreNames(root.optJSONArray("genres"))
+        indexStamp = stamp
+        return index
     }
 
-    private fun lxnsSnapshot(): Map<String, Int> {
-        val stamp = lxnsFile.lastModified()
-        if (stamp == lxnsStamp) return lxnsIndex
-        val built = runCatching {
-            val arr = JSONObject(lxnsFile.readText(Charsets.UTF_8)).optJSONArray("songs") ?: JSONArray()
-            val out = HashMap<String, Int>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optInt("id")
-                val name = o.optString("title")
-                if (id <= 0 || name.isBlank()) continue
-                out.putIfAbsent(normalize(name), id)
-            }
-            out
-        }.getOrDefault(emptyMap())
-        lxnsIndex = built
-        lxnsStamp = stamp
-        return built
+    private fun buildVersionNames(arr: JSONArray?): Map<Int, String> {
+        if (arr == null) return emptyMap()
+        val out = HashMap<Int, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optInt("version")
+            val title = o.optString("title")
+            if (id > 0 && title.isNotBlank()) out[id] = title
+        }
+        return out
+    }
+
+    private fun buildGenreNames(arr: JSONArray?): Map<String, String> {
+        if (arr == null) return emptyMap()
+        val out = HashMap<String, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val code = o.optString("genre")
+            val title = o.optString("title")
+            if (code.isNotBlank() && title.isNotBlank()) out[code] = title
+        }
+        return out
     }
 
     /* ─────────────────────────── 封面代理 ─────────────────────────── */
@@ -229,10 +264,10 @@ class SongInfoRoutes(private val ctx: ServerContext) {
     private fun cover(exchange: HttpExchange) {
         val id = http.query(exchange, "id").trim()
         if (!id.matches(Regex("^\\d{1,8}$"))) return http.error(exchange, 400, "曲目 id 不合法")
-        val local = File(coverDir, "$id.png")
+        val local = File(jacketDir, "$id.png")
         if (!local.isFile) {
-            coverDir.mkdirs()
-            val url = ctx.config.dfCoverBase.trimEnd('/') + "/$id.png"
+            jacketDir.mkdirs()
+            val url = "$JACKET_BASE/$id.png"
             val ok = runCatching { download(url, 4 * 1024 * 1024) }.fold(
                 onSuccess = { bytes -> runCatching { local.writeBytes(bytes) }.isSuccess },
                 onFailure = { false }

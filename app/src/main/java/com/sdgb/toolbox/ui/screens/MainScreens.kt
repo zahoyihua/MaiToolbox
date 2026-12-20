@@ -831,7 +831,7 @@ fun ProfileScreen(store: AppStore, nav: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .bouncyClickable { nav.navigate(Routes.IMPORT) }
+                                .bouncyClickable { nav.navigate(Routes.ADD_ACCOUNT) }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -843,7 +843,7 @@ fun ProfileScreen(store: AppStore, nav: NavController) {
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "更新 / 添加账号",
+                                text = "添加账号",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

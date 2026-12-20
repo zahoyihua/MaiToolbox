@@ -229,7 +229,7 @@ class PcClient {
         request(baseUrl, "/api/songs" + if (force) "?refresh=1" else "", "GET", token, null)
             .map { it.optJSONArray("songs") ?: JSONArray() }
 
-    /** 曲目详情：电脑端从水鱼查分器补齐的谱面数据。 */
+    /** 曲目详情：电脑端从落雪查分器补齐的谱面数据。 */
     suspend fun songInfo(
         baseUrl: String,
         token: String,
@@ -328,27 +328,32 @@ class PcClient {
         request(baseUrl, "/api/nearcade/photo?id=$id", "GET", token, null)
             .map { it.optString("url") }
 
-    /* ─────────────────────────── 成绩导入 ─────────────────────────── */
+    /* ─────────────────────────── 成绩导入（落雪 OAuth） ─────────────────────────── */
 
-    /** 水鱼：填用户名（一般是 QQ 号）就能拉全部成绩。 */
-    suspend fun importFromDivingFish(
+    /** 让电脑端拼一个落雪授权链接；密钥留在电脑端，手机端只拿链接。 */
+    suspend fun lxnsAuthStart(baseUrl: String, token: String): Result<LxnsAuth> =
+        request(baseUrl, "/api/oauth/lxns/start", "POST", token, JSONObject())
+            .map { json ->
+                LxnsAuth(
+                    url = json.optString("url"),
+                    redirectUri = json.optString("redirectUri"),
+                    state = json.optString("state")
+                )
+            }
+            .mapCatching { auth ->
+                if (auth.url.isBlank()) throw IllegalStateException("电脑端没有返回授权链接")
+                auth
+            }
+
+    /** 把回调里的 code 交给电脑端换令牌，并顺带拉回全部成绩。 */
+    suspend fun lxnsAuthExchange(
         baseUrl: String,
         token: String,
-        username: String
+        code: String,
+        state: String
     ): Result<ImportResult> {
-        val body = JSONObject().put("username", username.trim())
-        return request(baseUrl, "/api/import/divingfish", "POST", token, body)
-            .map { parseImport(it) }
-    }
-
-    /** 落雪：要个人 API token（在落雪网站生成）。 */
-    suspend fun importFromLxns(
-        baseUrl: String,
-        token: String,
-        lxnsToken: String
-    ): Result<ImportResult> {
-        val body = JSONObject().put("token", lxnsToken.trim())
-        return request(baseUrl, "/api/import/lxns", "POST", token, body)
+        val body = JSONObject().put("code", code).put("state", state)
+        return request(baseUrl, "/api/oauth/lxns/exchange", "POST", token, body, readTimeoutMs = 40_000)
             .map { parseImport(it) }
     }
 
@@ -357,14 +362,15 @@ class PcClient {
         path: String,
         method: String,
         token: String?,
-        body: JSONObject?
+        body: JSONObject?,
+        readTimeoutMs: Int = 12_000
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
             val base = normalizeServerUrl(baseUrl)
             val connection = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 6000
-                readTimeout = 12000
+                readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
                 if (!token.isNullOrBlank()) {
                     setRequestProperty("Authorization", "Bearer $token")
@@ -412,6 +418,13 @@ private fun parseImport(json: JSONObject): ImportResult {
     )
 }
 
+/** 落雪授权链接：手机端拿去用浏览器打开，回调会落在 redirectUri。 */
+data class LxnsAuth(
+    val url: String,
+    val redirectUri: String,
+    val state: String
+)
+
 /** 电脑端生成的一次登号二维码。 */
 data class ChimeQr(
     val code: String,
@@ -427,7 +440,7 @@ data class SongChartInfo(
     val charter: String = ""
 )
 
-/** 水鱼补全的曲目详情。 */
+/** 落雪补全的曲目详情。 */
 data class SongInfo(
     val found: Boolean = false,
     val id: String = "",

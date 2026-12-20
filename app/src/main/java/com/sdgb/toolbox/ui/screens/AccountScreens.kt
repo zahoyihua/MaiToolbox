@@ -31,13 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +47,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,12 +66,13 @@ import androidx.navigation.NavController
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.sdgb.toolbox.data.AppStore
+import com.sdgb.toolbox.data.LxnsAuthSession
+import com.sdgb.toolbox.data.LxnsAuthState
 import com.sdgb.toolbox.data.MaiAccount
 import com.sdgb.toolbox.data.PcBridgeHolder
 import com.sdgb.toolbox.data.PcConfig
 import com.sdgb.toolbox.nav.Routes
 import com.sdgb.toolbox.theme.GlassSurface
-import com.sdgb.toolbox.ui.components.ConnectedButtons
 import com.sdgb.toolbox.ui.components.EmptyHint
 import com.sdgb.toolbox.ui.components.MaiButton
 import com.sdgb.toolbox.ui.components.MaiButtonStyle
@@ -86,83 +87,58 @@ import com.sdgb.toolbox.ui.components.showSnackThen
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
-/* ──────────────────────────── 屏幕 14b：从查分器导入账号 ──────────────────────────── */
+/* ──────────────────────────── 屏幕 14b：添加账号（落雪 OAuth） ──────────────────────────── */
 
 /**
- * 更新 / 添加账号：直接套用查分器，不再自己申请账号去网关取数。
+ * 添加账号：只走落雪 OAuth 授权，不再提供扫码入口。
  *
- * - 水鱼：公开查询，填用户名（一般是 QQ 号）就能拉全部成绩。
- * - 落雪：要个人 API token，用户在落雪网站「个人 API」生成后填一次。
- *
- * 两家的成绩都由电脑端代理请求，手机端只负责把结果写进本地库。
+ * 电脑端拼授权链接并保管 client_secret；手机端用浏览器打开授权页，
+ * 同时在本机 8737 端口等回调，拿到 code 后交给电脑端换令牌、拉全量成绩，
+ * 最后把结果写进本地库。全程不需要用户填密码或 token。
  */
 @Composable
-fun ImportAccountScreen(store: AppStore, nav: NavController) {
+fun AddAccountScreen(store: AppStore, nav: NavController) {
+    val context = LocalContext.current
     val config by store.pcConfig.collectAsState(initial = PcConfig())
     val desktopToken by store.desktopToken.collectAsState(initial = "")
     val snack = rememberMaiSnack()
     val scope = rememberCoroutineScope()
-    var source by remember { mutableIntStateOf(0) }
-    var dfUser by remember { mutableStateOf("") }
-    var lxnsToken by remember { mutableStateOf("") }
-    var nickname by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("") }
-    var failed by remember { mutableStateOf(false) }
+    val authState by LxnsAuthSession.state.collectAsState()
+    var nickname by rememberSaveable { mutableStateOf("") }
 
     val connected = config.baseUrl.isNotBlank() && desktopToken.isNotBlank()
+    val busy = authState is LxnsAuthState.Waiting
 
-    fun runImport() {
-        if (busy) return
-        if (!connected) {
-            status = "先连接电脑端，成绩由电脑端去查分器取"
-            failed = true
-            return
-        }
-        val key = if (source == 0) dfUser.trim() else lxnsToken.trim()
-        if (key.isBlank()) {
-            status = if (source == 0) "请填水鱼用户名（QQ 号）" else "请填落雪个人 API token"
-            failed = true
-            return
-        }
-        busy = true
-        failed = false
-        status = "正在从查分器拉成绩，成绩多的账号要等十几秒…"
-        scope.launch {
-            val result = if (source == 0) {
-                PcBridgeHolder.client.importFromDivingFish(config.baseUrl, desktopToken, key)
-            } else {
-                PcBridgeHolder.client.importFromLxns(config.baseUrl, desktopToken, key)
-            }
-            busy = false
-            result.fold(
-                onSuccess = { data ->
-                    if (data.scores.isEmpty()) {
-                        failed = true
-                        status = "查分器里没有成绩，检查用户名是不是填错了"
-                    } else {
-                        store.replaceScores(data.scores)
-                        val name = nickname.trim().ifBlank { data.name.ifBlank { key } }
-                        store.upsertAccount(
-                            MaiAccount(
-                                userId = (if (source == 0) "divingfish:" else "lxns:") + key,
-                                name = name,
-                                rating = data.rating,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                        )
-                        scope.showSnackThen(snack, "已导入 ${data.scores.size} 条成绩") {
-                            nav.popBackStack()
-                        }
-                    }
-                },
-                onFailure = {
-                    failed = true
-                    status = it.message ?: "导入失败"
-                }
+    // 授权结果由全局会话带回来：界面这期间被系统重建也不影响。
+    LaunchedEffect(authState) {
+        val data = (authState as? LxnsAuthState.Imported)?.result ?: return@LaunchedEffect
+        store.replaceScores(data.scores)
+        store.upsertAccount(
+            MaiAccount(
+                userId = "lxns:" + data.name.ifBlank { System.currentTimeMillis().toString() },
+                name = nickname.trim().ifBlank { data.name },
+                rating = data.rating,
+                updatedAt = System.currentTimeMillis()
             )
+        )
+        LxnsAuthSession.consume()
+        scope.showSnackThen(snack, "已导入 ${data.scores.size} 条成绩") {
+            nav.popBackStack()
         }
     }
+
+    fun runOAuth() {
+        if (!connected) return
+        LxnsAuthSession.start(context, config.baseUrl, desktopToken)
+    }
+
+    val status = when (val s = authState) {
+        LxnsAuthState.Idle -> ""
+        LxnsAuthState.Waiting -> "已打开落雪授权页，登录并同意后会自动导入"
+        is LxnsAuthState.Failed -> s.message
+        is LxnsAuthState.Imported -> "导入完成"
+    }
+    val failed = authState is LxnsAuthState.Failed || !connected
 
     MaiScaffold(snack = snack) {
         Column(
@@ -173,76 +149,53 @@ fun ImportAccountScreen(store: AppStore, nav: NavController) {
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(8.dp))
-            MaiTopBar(onBack = { nav.popBackStack() }, title = "更新 / 添加账号")
+            MaiTopBar(onBack = { nav.popBackStack() }, title = "添加账号")
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "从查分器直接拉成绩，不用再扫码。",
+                text = "用落雪账号授权一次，成绩直接导入本机。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(12.dp))
 
-            ConnectedButtons(
-                items = listOf(
-                    "水鱼" to { source = 0 },
-                    "落雪" to { source = 1 }
-                ),
-                style = MaiButtonStyle.Tonal,
-                height = 44.dp
-            )
-
-            Spacer(Modifier.height(12.dp))
-
             GlassSurface(modifier = Modifier.fillMaxWidth(), corner = 20.dp) {
                 Column(Modifier.padding(16.dp)) {
-                    if (source == 0) {
-                        MaiTextField(
-                            value = dfUser,
-                            onValueChange = { dfUser = it },
-                            label = "水鱼用户名",
-                            placeholder = "一般就是 QQ 号",
-                            leadingIcon = Icons.Rounded.Person
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "水鱼查分器是公开查询：填用户名就能拉到全部成绩，不需要密码。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        MaiTextField(
-                            value = lxnsToken,
-                            onValueChange = { lxnsToken = it },
-                            label = "落雪个人 API Token",
-                            placeholder = "在落雪网站「个人 API」里生成",
-                            leadingIcon = Icons.Rounded.Key
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "登录 maimai.lxns.net → 个人 API → 生成 token，粘贴到这里即可。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "点下面的按钮会用浏览器打开落雪授权页；登录并同意后，成绩自动拉回，" +
+                            "不需要在这里输密码。应用密钥只留在电脑端。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Spacer(Modifier.height(12.dp))
                     MaiTextField(
                         value = nickname,
                         onValueChange = { nickname = it },
                         label = "账号备注名（可留空）",
-                        placeholder = "留空就用查分器里的名字"
+                        placeholder = "留空就用落雪里的名字"
                     )
 
                     Spacer(Modifier.height(16.dp))
                     MaiButton(
-                        text = if (busy) "正在导入…" else "开始导入",
-                        icon = Icons.Rounded.CloudDownload,
+                        text = if (busy) "等待授权…" else "用落雪账号登录",
+                        icon = Icons.Rounded.Key,
                         style = MaiButtonStyle.Filled,
                         height = 48.dp,
-                        enabled = !busy,
-                        onClick = { runImport() },
+                        enabled = !busy && connected,
+                        onClick = { runOAuth() },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (busy) {
+                        Spacer(Modifier.height(8.dp))
+                        MaiButton(
+                            text = "取消等待",
+                            style = MaiButtonStyle.Glass,
+                            height = 40.dp,
+                            onClick = { LxnsAuthSession.cancel() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     if (status.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -267,41 +220,91 @@ fun ImportAccountScreen(store: AppStore, nav: NavController) {
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-            MaiButton(
-                text = "没有查分器账号，改用扫码添加",
-                icon = Icons.Rounded.QrCodeScanner,
-                style = MaiButtonStyle.Glass,
-                height = 48.dp,
-                onClick = { nav.navigate(Routes.SCAN_ADD) },
-                modifier = Modifier.fillMaxWidth()
-            )
-
             Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-/* ──────────────────────────── 屏幕 14：扫码 / 添加账号 ──────────────────────────── */
+/* ──────────────────────────── 屏幕 14c：更新账号 ──────────────────────────── */
 
+/**
+ * 更新账号：先挑一个本机账号，再确认身份——现场扫码，或者直接用这个账号
+ * 上次识别出来的二维码内容；确认后走落雪 OAuth 把全量成绩重新拉一遍写回该账号。
+ */
 @Composable
-fun ScanAddScreen(store: AppStore, nav: NavController) {
+fun UpdateAccountScreen(store: AppStore, nav: NavController) {
+    val context = LocalContext.current
+    val config by store.pcConfig.collectAsState(initial = PcConfig())
+    val desktopToken by store.desktopToken.collectAsState(initial = "")
+    val accounts by store.accounts.collectAsState(initial = emptyList())
+    val currentId by store.currentAccountId.collectAsState(initial = "")
     val snack = rememberMaiSnack()
     val scope = rememberCoroutineScope()
+    val authState by LxnsAuthSession.state.collectAsState()
+
+    var targetId by rememberSaveable { mutableStateOf("") }
+    var qrText by rememberSaveable { mutableStateOf("") }
+    var hint by rememberSaveable { mutableStateOf("") }
+    var hintError by rememberSaveable { mutableStateOf(false) }
+
+    val connected = config.baseUrl.isNotBlank() && desktopToken.isNotBlank()
+    val target = accounts.firstOrNull { it.localId == targetId }
+        ?: accounts.firstOrNull { it.localId == currentId }
+        ?: accounts.firstOrNull()
+    val busy = authState is LxnsAuthState.Waiting
+
+    fun applyQr(raw: String) {
+        if (raw.isBlank()) return
+        qrText = raw
+        val digits = raw.filter { it.isDigit() }
+        val userId = if (digits.length >= 6) digits.takeLast(11) else ""
+        val matched = accounts.firstOrNull { it.accessCode.trim() == raw.trim() }
+            ?: accounts.firstOrNull { userId.isNotBlank() && it.userId == userId }
+        if (matched != null) {
+            targetId = matched.localId
+            hint = "已识别到「${matched.name}」的二维码"
+            hintError = false
+        } else {
+            hint = "这个二维码不属于本机已有账号，可以改用「添加账号」"
+            hintError = true
+        }
+    }
+
+    // 相机页扫完把内容塞回来。
     val qrFromCamera = nav.currentBackStackEntry
         ?.savedStateHandle
         ?.getStateFlow("qr_result", "")
         ?.collectAsState(initial = "")
-    var qrText by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("等待扫码或粘贴二维码内容") }
 
     LaunchedEffect(qrFromCamera?.value) {
         val value = qrFromCamera?.value.orEmpty()
-        if (value.isNotBlank()) {
-            qrText = value
-            status = "已从相机读取二维码内容"
-            nav.currentBackStackEntry?.savedStateHandle?.set("qr_result", "")
+        if (value.isBlank()) return@LaunchedEffect
+        nav.currentBackStackEntry?.savedStateHandle?.set("qr_result", "")
+        applyQr(value)
+    }
+
+    LaunchedEffect(authState) {
+        val data = (authState as? LxnsAuthState.Imported)?.result ?: return@LaunchedEffect
+        val account = target
+        if (account == null) {
+            LxnsAuthSession.consume()
+            return@LaunchedEffect
         }
+        store.replaceScores(data.scores)
+        store.upsertAccount(
+            account.copy(rating = data.rating, updatedAt = System.currentTimeMillis())
+        )
+        LxnsAuthSession.consume()
+        scope.showSnackThen(snack, "已更新 ${account.name}：${data.scores.size} 条成绩") {
+            nav.popBackStack()
+        }
+    }
+
+    val sessionText = when (val s = authState) {
+        LxnsAuthState.Idle -> ""
+        LxnsAuthState.Waiting -> "已打开落雪授权页，登录并同意后会自动更新"
+        is LxnsAuthState.Failed -> s.message
+        is LxnsAuthState.Imported -> "更新完成"
     }
 
     MaiScaffold(snack = snack) {
@@ -313,72 +316,176 @@ fun ScanAddScreen(store: AppStore, nav: NavController) {
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(8.dp))
-            MaiTopBar(onBack = { nav.popBackStack() })
-            Spacer(Modifier.height(8.dp))
+            MaiTopBar(onBack = { nav.popBackStack() }, title = "更新账号")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "先选要更新的账号，再扫码确认身份；确认后重新走一次落雪授权，把成绩拉回来。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
 
-            GlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(476.dp),
-                corner = 28.dp,
-                fillAlpha = 0.55f
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    MaiTextField(
-                        value = qrText,
-                        onValueChange = {
-                            qrText = it
-                            status = "已手动输入二维码内容"
-                        },
-                        label = "二维码扫描结果",
-                        leadingIcon = Icons.Rounded.Search
+            if (accounts.isEmpty()) {
+                EmptyHint(
+                    icon = Icons.Rounded.Person,
+                    title = "还没有账号",
+                    body = "先去「添加账号」用落雪授权导入一个",
+                    action = {
+                        MaiButton(
+                            text = "去添加",
+                            icon = Icons.Rounded.Add,
+                            style = MaiButtonStyle.Filled,
+                            onClick = { nav.navigate(Routes.ADD_ACCOUNT) }
+                        )
+                    }
+                )
+            }
+
+            if (accounts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    accounts.forEach { account ->
+                        MaiButton(
+                            text = if (account.localId == target?.localId) {
+                                "${account.name}（已选）"
+                            } else {
+                                account.name
+                            },
+                            icon = Icons.Rounded.Person,
+                            style = if (account.localId == target?.localId) {
+                                MaiButtonStyle.Filled
+                            } else {
+                                MaiButtonStyle.Glass
+                            },
+                            enabled = !busy,
+                            onClick = {
+                                targetId = account.localId
+                                qrText = ""
+                                hint = ""
+                                hintError = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                GlassSurface(modifier = Modifier.fillMaxWidth(), corner = 20.dp) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            text = "识别方式",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        MaiButton(
+                            text = "扫码识别",
+                            icon = Icons.Rounded.QrCodeScanner,
+                            style = MaiButtonStyle.Tonal,
+                            height = 44.dp,
+                            enabled = !busy,
+                            onClick = { nav.navigate(Routes.CAMERA) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        MaiButton(
+                            text = "用上次识别的内容",
+                            icon = Icons.Rounded.Key,
+                            style = MaiButtonStyle.Glass,
+                            height = 44.dp,
+                            enabled = !busy && target?.accessCode?.isNotBlank() == true,
+                            onClick = { applyQr(target?.accessCode.orEmpty()) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (target?.accessCode.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "这个账号还没有保存过二维码内容，只能用扫码识别。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (qrText.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "已识别：" + qrText.take(48) + if (qrText.length > 48) "…" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                MaiButton(
+                    text = if (busy) "等待授权…" else "开始更新",
+                    icon = Icons.Rounded.Refresh,
+                    style = MaiButtonStyle.Filled,
+                    height = 48.dp,
+                    enabled = !busy && connected,
+                    onClick = {
+                        when {
+                            target == null -> {
+                                hint = "先选一个要更新的账号"
+                                hintError = true
+                            }
+
+                            qrText.isBlank() -> {
+                                hint = "先扫码识别，或用该账号上次识别的内容"
+                                hintError = true
+                            }
+
+                            else -> {
+                                hint = ""
+                                hintError = false
+                                LxnsAuthSession.start(context, config.baseUrl, desktopToken)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (busy) {
+                    Spacer(Modifier.height(8.dp))
+                    MaiButton(
+                        text = "取消等待",
+                        style = MaiButtonStyle.Glass,
+                        height = 40.dp,
+                        onClick = { LxnsAuthSession.cancel() },
+                        modifier = Modifier.fillMaxWidth()
                     )
+                }
 
+                if (hint.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = status,
+                        text = hint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
+                        color = if (hintError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
-
-                    Spacer(Modifier.weight(1f))
-
-                    MaiButton(
-                        text = "扫码 / 上传图片",
-                        icon = Icons.Rounded.QrCodeScanner,
-                        style = MaiButtonStyle.Tonal,
-                        onClick = { nav.navigate(Routes.CAMERA) },
-                        modifier = Modifier.fillMaxWidth()
+                }
+                if (sessionText.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = sessionText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (authState is LxnsAuthState.Failed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
-
-                    Spacer(Modifier.weight(1f))
-
-                    MaiButton(
-                        text = "更新 / 添加",
-                        icon = Icons.Rounded.Add,
-                        style = MaiButtonStyle.Filled,
-                        onClick = {
-                            val parsed = parseAccount(qrText)
-                            if (parsed == null) {
-                                scope.launch {
-                                    snack.host.showSnackbar("二维码内容无法识别，请重新扫描")
-                                }
-                            } else {
-                                scope.launch {
-                                    store.upsertAccount(parsed)
-                                    scope.showSnackThen(snack, "已保存账号 ${parsed.name}") {
-                                        nav.popBackStack()
-                                    }
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                }
+                if (!connected) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "当前没有连上电脑端，更新会失败。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }
@@ -386,19 +493,6 @@ fun ScanAddScreen(store: AppStore, nav: NavController) {
             Spacer(Modifier.height(24.dp))
         }
     }
-}
-
-/** 从二维码文本里解析出账号。舞萌二维码里包含一串数字 ID。 */
-private fun parseAccount(raw: String): MaiAccount? {
-    val text = raw.trim()
-    if (text.isBlank()) return null
-    val digits = text.filter { it.isDigit() }
-    if (digits.length < 6) return null
-    return MaiAccount(
-        userId = digits.takeLast(11),
-        name = "舞萌账号 ${digits.takeLast(4)}",
-        accessCode = text
-    )
 }
 
 /* ──────────────────────────── 屏幕 15：更换账号 ──────────────────────────── */
@@ -424,15 +518,15 @@ fun AccountSwitchScreen(store: AppStore, nav: NavController) {
 
             if (accounts.isEmpty()) {
                 EmptyHint(
-                    icon = Icons.Rounded.QrCodeScanner,
+                    icon = Icons.Rounded.Person,
                     title = "还没有账号",
-                    body = "先去扫码添加一个舞萌账号",
+                    body = "先去「添加账号」用落雪授权导入一个",
                     action = {
                         MaiButton(
                             text = "去添加",
                             icon = Icons.Rounded.Add,
                             style = MaiButtonStyle.Filled,
-                            onClick = { nav.navigate(Routes.SCAN_ADD) }
+                            onClick = { nav.navigate(Routes.ADD_ACCOUNT) }
                         )
                     }
                 )
@@ -476,10 +570,10 @@ fun AccountSwitchScreen(store: AppStore, nav: NavController) {
                 }
                 Spacer(Modifier.height(16.dp))
                 MaiButton(
-                    text = "更新 / 添加账号",
+                    text = "添加账号",
                     icon = Icons.Rounded.Add,
                     style = MaiButtonStyle.Tonal,
-                    onClick = { nav.navigate(Routes.IMPORT) },
+                    onClick = { nav.navigate(Routes.ADD_ACCOUNT) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

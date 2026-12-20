@@ -688,7 +688,7 @@ fun SongInfoScreen(store: AppStore, nav: NavController, title: String, type: Str
         PcBridgeHolder.client.songInfo(config.baseUrl, token, title, currentType).fold(
             onSuccess = {
                 info = it
-                error = if (it.found) "" else "水鱼查分器里没有这首曲子的谱面数据"
+                error = if (it.found) "" else "落雪曲库里没有这首曲子的谱面数据"
             },
             onFailure = { error = it.message ?: "谱面详情加载失败" }
         )
@@ -723,7 +723,7 @@ fun SongInfoScreen(store: AppStore, nav: NavController, title: String, type: Str
     }
     val ds = info?.ds?.getOrNull(diffIndex) ?: 0.0
     val chart = info?.charts?.getOrNull(diffIndex)
-    // 曲库封面优先（稳定），水鱼封面只做兜底：曾经因为它加载失败把封面刷没了。
+    // 曲库封面优先（稳定），落雪封面只做兜底：曾经因为它加载失败把封面刷没了。
     val coverUrl = when {
         catalog != null && catalog!!.imageFile.isNotBlank() ->
             SongCatalogRepository.coverUrl(config.baseUrl, catalog!!.imageFile)

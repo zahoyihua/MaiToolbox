@@ -420,13 +420,13 @@ fun AccountChangeScreen(store: AppStore, nav: NavController) {
                 EmptyHint(
                     icon = Icons.Rounded.Person,
                     title = "还没有账号",
-                    body = "先在首页扫码添加一个账号，再回来切换",
+                    body = "先在首页用落雪授权添加一个账号，再回来切换",
                     action = {
                         MaiButton(
                             text = "去添加",
                             icon = Icons.Rounded.Person,
                             style = MaiButtonStyle.Filled,
-                            onClick = { nav.navigate(Routes.SCAN_ADD) }
+                            onClick = { nav.navigate(Routes.ADD_ACCOUNT) }
                         )
                     }
                 )

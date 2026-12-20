@@ -342,7 +342,7 @@ object Api {
     const val SONGS = "/api/songs"
     const val SONG_COVER = "/api/songs/cover"
 
-    /** 曲目详情（水鱼谱面数据，需登录）与高清封面代理（公开）。 */
+    /** 曲目详情（落雪谱面数据，需登录）与高清封面代理（公开）。 */
     const val SONG_INFO = "/api/song/info"
     const val SONG_INFO_COVER = "/api/song/cover"
 
@@ -350,9 +350,9 @@ object Api {
     const val NEARCADE_SHOPS = "/api/nearcade/shops"
     const val NEARCADE_SHOP_PHOTO = "/api/nearcade/photo"
 
-    /** 成绩导入：水鱼按用户名公开查询，落雪用内置 token（均需登录本服务）。 */
-    const val IMPORT_DIVINGFISH = "/api/import/divingfish"
-    const val IMPORT_LXNS = "/api/import/lxns"
+    /** 成绩导入：落雪 OAuth 授权（需登录本服务）。 */
+    const val OAUTH_LXNS_START = "/api/oauth/lxns/start"
+    const val OAUTH_LXNS_EXCHANGE = "/api/oauth/lxns/exchange"
 
     const val VERSION = "1.0.0"
 }

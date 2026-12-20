@@ -7,31 +7,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
- * 成绩导入：不再自己去网关取数，直接用查分器的接口。
+ * 成绩导入：只走落雪 OAuth。
  *
- * - 水鱼 diving-fish：`query/player` 是公开接口，填 QQ 号（用户名）就能拉到全部成绩。
- * - 落雪 lxns：个人 API 要 `Authorization: Bearer <token>`，token 由用户在账号页填，
- *   这里只在这一次请求里转发，不落盘、不写日志。
+ * 流程分两步，密钥始终留在电脑端：
+ * 1. `start`：拼出授权链接（带一次性 state），手机端拿去用浏览器打开；
+ * 2. `exchange`：手机端在 127.0.0.1:8737 收到回调里的 code 后送回来，
+ *    这里用 client_secret 换 access_token，立刻拉玩家资料与全部成绩返回。
  *
- * 两家的达成率都是百分数（101.0 表示 101%），这里统一乘 10000 存成整数，
- * 和本机成绩模型 [SongScore.achievement] 保持一致。
+ * access_token 有效期 15 分钟，这里只在本次请求里用，不落盘。
+ * 落雪的达成率是百分数（101.0 = 101%），统一乘 10000 存成整数，
+ * 和手机端成绩模型 [com.sdgb.shared.ScoreDto] 的 achievement 保持一致。
  */
 class ImportRoutes(private val ctx: ServerContext) {
 
     private val http = ctx.http
 
+    /** 发出去还没换回来的 state，防止回调被伪造；10 分钟过期。 */
+    private val states = ConcurrentHashMap<String, Long>()
+
     fun handle(exchange: HttpExchange, path: String, method: String, user: UserDto?): Boolean {
         when (path) {
-            Api.IMPORT_DIVINGFISH, Api.IMPORT_LXNS -> {
+            Api.OAUTH_LXNS_START, Api.OAUTH_LXNS_EXCHANGE -> {
                 if (method != "POST") return false
                 if (user == null) {
                     http.error(exchange, 401, "请先登录")
                     return true
                 }
-                if (path == Api.IMPORT_DIVINGFISH) divingFish(exchange) else lxns(exchange)
+                if (path == Api.OAUTH_LXNS_START) start(exchange) else exchange(exchange)
             }
 
             else -> return false
@@ -39,66 +47,74 @@ class ImportRoutes(private val ctx: ServerContext) {
         return true
     }
 
-    /* ─────────────────────────── 水鱼 ─────────────────────────── */
+    /* ─────────────────────────── 发起授权 ─────────────────────────── */
 
-    private fun divingFish(exchange: HttpExchange) {
-        val username = http.readJson(exchange).optString("username").trim()
-        if (username.isBlank()) return http.error(exchange, 400, "请填水鱼的用户名（一般是 QQ 号）")
-
-        val payload = JSONObject().put("username", username).put("b50", false)
-        val json = runCatching { request(DF_PLAYER, "POST", payload.toString(), null) }
-            .getOrElse { return http.error(exchange, 502, "水鱼查询失败：${it.message}") }
-
-        val charts = json.optJSONArray("charts")
-        if (charts == null) {
-            val message = json.optString("message").ifBlank { "水鱼没有返回成绩，检查用户名" }
-            return http.error(exchange, 502, message)
-        }
-
-        val scores = JSONArray()
-        for (i in 0 until charts.length()) {
-            val c = charts.optJSONObject(i) ?: continue
-            scores.put(
-                scoreJson(
-                    musicId = c.optInt("song_id"),
-                    name = c.optString("title"),
-                    level = c.optInt("level_index"),
-                    achievement = c.optDouble("achievements", 0.0),
-                    dxScore = c.optInt("dxScore"),
-                    fc = c.optString("fc"),
-                    fs = c.optString("fs")
-                )
+    private fun start(exchange: HttpExchange) {
+        val cfg = ctx.config
+        if (cfg.lxnsClientId.isBlank() || cfg.lxnsClientSecret.isBlank()) {
+            return http.error(
+                exchange, 500,
+                "电脑端还没配置落雪 OAuth 应用：在 server.ini 的 [lxns] 填 ClientId / ClientSecret"
             )
         }
-        ctx.log("水鱼导入成功：$username ${scores.length()} 条")
+        val state = UUID.randomUUID().toString().replace("-", "")
+        val now = System.currentTimeMillis()
+        states.entries.removeIf { now - it.value > 10 * 60_000L }
+        states[state] = now
+
+        val url = buildString {
+            append(AUTHORIZE)
+            append("?response_type=code")
+            append("&client_id=").append(enc(cfg.lxnsClientId))
+            append("&redirect_uri=").append(enc(cfg.lxnsRedirectUri))
+            append("&scope=").append(enc(SCOPE))
+            append("&state=").append(state)
+        }
+        ctx.log("发起落雪授权：${cfg.lxnsClientId}")
         http.respond(
             exchange, 200, JSONObject()
                 .put("ok", true)
-                .put("source", "divingfish")
-                .put("username", json.optString("username").ifBlank { username })
-                .put("name", json.optString("nickname").ifBlank { username })
-                .put("rating", json.optInt("rating"))
-                .put("count", scores.length())
-                .put("scores", scores)
+                .put("url", url)
+                .put("redirectUri", cfg.lxnsRedirectUri)
+                .put("state", state)
         )
     }
 
-    /* ─────────────────────────── 落雪 ─────────────────────────── */
+    /* ─────────────────────────── 换令牌并取成绩 ─────────────────────────── */
 
-    private fun lxns(exchange: HttpExchange) {
-        val token = http.readJson(exchange).optString("token").trim()
-        if (token.isBlank()) return http.error(exchange, 400, "请填落雪的个人 API token")
+    private fun exchange(exchange: HttpExchange) {
+        val body = http.readJson(exchange)
+        val code = body.optString("code").trim()
+        val state = body.optString("state").trim()
+        if (code.isBlank()) return http.error(exchange, 400, "缺少授权码 code")
+        if (state.isNotBlank() && states.remove(state) == null) {
+            return http.error(exchange, 400, "授权已过期，请重新发起落雪登录")
+        }
 
-        val player = runCatching { request(LXNS_PLAYER, "GET", null, token) }
+        val cfg = ctx.config
+        val form = listOf(
+            "grant_type" to "authorization_code",
+            "code" to code,
+            "redirect_uri" to cfg.lxnsRedirectUri,
+            "client_id" to cfg.lxnsClientId,
+            "client_secret" to cfg.lxnsClientSecret
+        ).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
+
+        val tokenJson = runCatching { postForm(TOKEN, form) }
+            .getOrElse { return http.error(exchange, 502, "换取落雪令牌失败：${it.message}") }
+        val access = unwrap(tokenJson).optString("access_token").trim()
+        if (access.isBlank()) return http.error(exchange, 502, "落雪没有返回 access_token，检查应用配置")
+
+        val player = runCatching { getJson(PLAYER, access) }
             .getOrElse { return http.error(exchange, 502, "落雪账号信息读取失败：${it.message}") }
-        val raw = runCatching { requestText(LXNS_SCORES, "GET", token) }
+        val scoresRaw = runCatching { getText(SCORES, access) }
             .getOrElse { return http.error(exchange, 502, "落雪成绩读取失败：${it.message}") }
 
         // 落雪这里既可能返回 {"scores":[...]}，也可能直接给数组。
         val charts = runCatching {
-            if (raw.trimStart().startsWith("[")) JSONArray(raw)
-            else JSONObject(raw).optJSONArray("scores")
-        }.getOrNull() ?: return http.error(exchange, 502, "落雪返回的成绩格式不认识")
+            if (scoresRaw.trimStart().startsWith("[")) JSONArray(scoresRaw)
+            else unwrap(JSONObject(scoresRaw)).optJSONArray("scores") ?: JSONArray(scoresRaw)
+        }.getOrElse { return http.error(exchange, 502, "落雪返回的成绩格式不认识") }
 
         val scores = JSONArray()
         for (i in 0 until charts.length()) {
@@ -115,13 +131,14 @@ class ImportRoutes(private val ctx: ServerContext) {
                 )
             )
         }
-        ctx.log("落雪导入成功：${player.optString("name")} ${scores.length()} 条")
+        val name = unwrap(player).optString("name").ifBlank { "落雪玩家" }
+        ctx.log("落雪导入成功：$name ${scores.length()} 条")
         http.respond(
             exchange, 200, JSONObject()
                 .put("ok", true)
                 .put("source", "lxns")
-                .put("name", player.optString("name").ifBlank { "落雪玩家" })
-                .put("rating", player.optInt("rating"))
+                .put("name", name)
+                .put("rating", unwrap(player).optInt("rating"))
                 .put("count", scores.length())
                 .put("scores", scores)
         )
@@ -165,27 +182,40 @@ class ImportRoutes(private val ctx: ServerContext) {
         else -> 0
     }
 
+    /** 有的接口会把真正的内容包在 `data` 里，两种都认。 */
+    private fun unwrap(json: JSONObject): JSONObject = json.optJSONObject("data") ?: json
+
+    private fun enc(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
     /* ─────────────────────────── HTTP ─────────────────────────── */
 
-    private fun request(url: String, method: String, body: String?, token: String?): JSONObject =
-        JSONObject(requestText(url, method, token, body))
+    private fun postForm(url: String, form: String): JSONObject =
+        JSONObject(request(url, "POST", "application/x-www-form-urlencoded", form, null))
 
-    private fun requestText(
+    private fun getJson(url: String, accessToken: String): JSONObject =
+        JSONObject(getText(url, accessToken))
+
+    private fun getText(url: String, accessToken: String): String =
+        request(url, "GET", null, null, accessToken)
+
+    private fun request(
         url: String,
         method: String,
-        token: String? = null,
-        body: String? = null
+        contentType: String?,
+        body: String?,
+        accessToken: String?
     ): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 10_000
-        conn.readTimeout = 25_000
+        conn.readTimeout = 30_000
         conn.setRequestProperty("Accept", "application/json")
         conn.setRequestProperty("User-Agent", "MaiToolbox/1.0")
-        if (!token.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
+        if (!accessToken.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $accessToken")
         if (body != null) {
             conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         }
         try {
@@ -205,8 +235,10 @@ class ImportRoutes(private val ctx: ServerContext) {
     }
 
     private companion object {
-        const val DF_PLAYER = "https://www.diving-fish.com/api/maimaidxprober/query/player"
-        const val LXNS_PLAYER = "https://maimai.lxns.net/api/v0/user/maimai/player"
-        const val LXNS_SCORES = "https://maimai.lxns.net/api/v0/user/maimai/player/scores"
+        const val AUTHORIZE = "https://maimai.lxns.net/oauth/authorize"
+        const val TOKEN = "https://maimai.lxns.net/api/v0/oauth/token"
+        const val PLAYER = "https://maimai.lxns.net/api/v0/user/maimai/player"
+        const val SCORES = "https://maimai.lxns.net/api/v0/user/maimai/player/scores"
+        const val SCOPE = "write_player read_user_profile read_player openid profile email"
     }
 }

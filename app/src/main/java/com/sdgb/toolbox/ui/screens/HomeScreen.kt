@@ -83,10 +83,10 @@ fun HomeScreen(store: AppStore, nav: NavController) {
                 ) {
                     MaiIconButton(
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "更新成绩",
+                        contentDescription = "更新账号",
                         size = 56.dp,
                         style = MaiButtonStyle.Filled,
-                        onClick = { nav.navigate(Routes.SCAN_ADD) },
+                        onClick = { nav.navigate(Routes.UPDATE_ACCOUNT) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                     GlassBottomBar(
@@ -112,7 +112,8 @@ fun HomeScreen(store: AppStore, nav: NavController) {
 
             ConnectedButtons(
                 items = listOf(
-                    "更新/添加账号" to { nav.navigate(Routes.IMPORT) },
+                    "更新账号" to { nav.navigate(Routes.UPDATE_ACCOUNT) },
+                    "添加账号" to { nav.navigate(Routes.ADD_ACCOUNT) },
                     "更换账号" to { nav.navigate(Routes.ACCOUNT_SWITCH) }
                 ),
                 style = MaiButtonStyle.Tonal
