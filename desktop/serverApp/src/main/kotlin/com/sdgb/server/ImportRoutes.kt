@@ -33,13 +33,17 @@ class ImportRoutes(private val ctx: ServerContext) {
 
     fun handle(exchange: HttpExchange, path: String, method: String, user: UserDto?): Boolean {
         when (path) {
-            Api.OAUTH_LXNS_START, Api.OAUTH_LXNS_EXCHANGE -> {
+            Api.OAUTH_LXNS_START, Api.OAUTH_LXNS_EXCHANGE, Api.LXNS_UPDATE -> {
                 if (method != "POST") return false
                 if (user == null) {
                     http.error(exchange, 401, "请先登录")
                     return true
                 }
-                if (path == Api.OAUTH_LXNS_START) start(exchange) else exchange(exchange)
+                when (path) {
+                    Api.OAUTH_LXNS_START -> start(exchange)
+                    Api.OAUTH_LXNS_EXCHANGE -> exchange(exchange)
+                    else -> update(exchange)
+                }
             }
 
             else -> return false
@@ -151,6 +155,127 @@ class ImportRoutes(private val ctx: ServerContext) {
                 .put("rating", unwrap(player).optInt("rating"))
                 .put("count", scores.length())
                 .put("scores", scores)
+                .put("refreshToken", unwrap(tokenJson).optString("refresh_token"))
+                .put("iconId", unwrap(player).optJSONObject("icon")?.optInt("id") ?: 0)
+                .put("plateId", unwrap(player).optJSONObject("name_plate")?.optInt("id") ?: 0)
+        )
+    }
+
+    /* ─────────────────────── 静默更新（不走授权页） ─────────────────────── */
+
+    /**
+     * 「更新账号」用：先用扫码出来的机台账号 ID 试落雪开发者接口拿资料，
+     * 失败再用授权时存下的 refresh_token 换新令牌，顺带把成绩拉全。
+     * 两条路都不需要用户再去浏览器点同意。
+     */
+    private fun update(exchange: HttpExchange) {
+        val body = http.readJson(exchange)
+        val scan = body.optString("scan").trim()
+        val refreshToken = body.optString("refreshToken").trim()
+        val cfg = ctx.config
+        val notes = mutableListOf<String>()
+
+        var profile: JSONObject? = null
+        var source = ""
+
+        // ① 扫码 ID → 开发者 API（好友码一般是 12 位，这里多试几种截取）
+        val digits = scan.filter { it.isDigit() }
+        if (digits.length >= 6) {
+            if (cfg.lxnsDevKey.isBlank()) {
+                notes += "电脑端没有配置落雪开发者密钥"
+            } else {
+                val candidates = listOf(digits.takeLast(12), digits.takeLast(11), digits).distinct()
+                for (id in candidates) {
+                    val text = runCatching { getRaw("$DEV_PLAYER/$id", cfg.lxnsDevKey) }
+                        .onFailure { notes += "开发者接口 $id：${it.message}" }
+                        .getOrNull()
+                    if (text != null) {
+                        profile = runCatching { unwrap(JSONObject(text)) }.getOrNull()
+                        if (profile != null) {
+                            source = "scan"
+                            ctx.log("落雪开发者接口命中：$id")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        // ② refresh_token 兜底；同时用它补全成绩
+        var access: String? = null
+        var newRefresh: String? = null
+        if (refreshToken.isNotBlank() && cfg.lxnsClientId.isNotBlank()) {
+            val form = listOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to refreshToken,
+                "client_id" to cfg.lxnsClientId,
+                "client_secret" to cfg.lxnsClientSecret
+            ).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
+            runCatching { postForm(TOKEN, form) }
+                .onFailure { notes += "刷新令牌失败：${it.message}" }
+                .getOrNull()
+                ?.let { token ->
+                    val t = unwrap(token)
+                    access = t.optString("access_token").ifBlank { null }
+                    newRefresh = t.optString("refresh_token").ifBlank { null }
+                }
+        }
+
+        if (profile == null && access != null) {
+            profile = runCatching { getJson(PLAYER, access!!) }
+                .onFailure { notes += "读取玩家资料失败：${it.message}" }
+                .getOrNull()
+            if (profile != null) source = "refresh"
+        }
+
+        val p = profile ?: return http.error(
+            exchange, 502,
+            when {
+                refreshToken.isBlank() ->
+                    "扫码内容里没有可用的好友码，这个账号也还没存落雪登录凭据；用「添加账号」重新授权一次（只需一次），以后就能直接更新"
+                notes.isNotEmpty() -> notes.first()
+                else -> "拿不到落雪账号数据"
+            }
+        )
+
+        val scores = JSONArray()
+        if (access != null) {
+            val raw = runCatching { getText(SCORES, access!!) }
+                .onFailure { notes += "读取成绩失败：${it.message}" }
+                .getOrNull()
+            if (raw != null) {
+                val charts = runCatching { parseScores(raw) }.getOrDefault(JSONArray())
+                for (i in 0 until charts.length()) {
+                    val c = charts.optJSONObject(i) ?: continue
+                    scores.put(
+                        scoreJson(
+                            musicId = c.optInt("id"),
+                            name = c.optString("song_name"),
+                            level = c.optInt("level_index"),
+                            achievement = c.optDouble("achievements", 0.0),
+                            dxScore = c.optInt("dx_score"),
+                            fc = c.optString("fc"),
+                            fs = c.optString("fs")
+                        )
+                    )
+                }
+            }
+        }
+
+        val name = p.optString("name").ifBlank { "落雪玩家" }
+        ctx.log("落雪更新（$source）：$name ${scores.length()} 条")
+        http.respond(
+            exchange, 200, JSONObject()
+                .put("ok", true)
+                .put("source", source)
+                .put("name", name)
+                .put("rating", p.optInt("rating"))
+                .put("count", scores.length())
+                .put("scores", scores)
+                .put("refreshToken", newRefresh ?: "")
+                .put("iconId", p.optJSONObject("icon")?.optInt("id") ?: 0)
+                .put("plateId", p.optJSONObject("name_plate")?.optInt("id") ?: 0)
+                .put("notes", notes.joinToString("；"))
         )
     }
 
@@ -224,12 +349,17 @@ class ImportRoutes(private val ctx: ServerContext) {
     private fun getText(url: String, accessToken: String): String =
         request(url, "GET", null, null, accessToken)
 
+    /** 开发者 API 的鉴权头是纯密钥，不带 Bearer。 */
+    private fun getRaw(url: String, devKey: String): String =
+        request(url, "GET", null, null, devKey, rawAuth = true)
+
     private fun request(
         url: String,
         method: String,
         contentType: String?,
         body: String?,
-        accessToken: String?
+        accessToken: String?,
+        rawAuth: Boolean = false
     ): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
@@ -237,7 +367,9 @@ class ImportRoutes(private val ctx: ServerContext) {
         conn.readTimeout = 30_000
         conn.setRequestProperty("Accept", "application/json")
         conn.setRequestProperty("User-Agent", "MaiToolbox/1.0")
-        if (!accessToken.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $accessToken")
+        if (!accessToken.isNullOrBlank()) {
+            conn.setRequestProperty("Authorization", if (rawAuth) accessToken else "Bearer $accessToken")
+        }
         if (body != null) {
             conn.doOutput = true
             if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
@@ -264,6 +396,7 @@ class ImportRoutes(private val ctx: ServerContext) {
         const val TOKEN = "https://maimai.lxns.net/api/v0/oauth/token"
         const val PLAYER = "https://maimai.lxns.net/api/v0/user/maimai/player"
         const val SCORES = "https://maimai.lxns.net/api/v0/user/maimai/player/scores"
+        const val DEV_PLAYER = "https://maimai.lxns.net/api/v0/maimai/player"
         const val SCOPE = "write_player read_user_profile read_player openid profile email"
     }
 }

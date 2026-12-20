@@ -118,6 +118,9 @@ fun AddAccountScreen(store: AppStore, nav: NavController) {
                 userId = "lxns:" + data.name.ifBlank { System.currentTimeMillis().toString() },
                 name = nickname.trim().ifBlank { data.name },
                 rating = data.rating,
+                iconId = data.iconId,
+                plateId = data.plateId,
+                refreshToken = data.refreshToken,
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -290,19 +293,43 @@ fun UpdateAccountScreen(store: AppStore, nav: NavController) {
             LxnsAuthSession.consume()
             return@LaunchedEffect
         }
-        store.replaceScores(data.scores)
+        // 扫码走开发者接口时拿到的可能是别人的资料，名字对不上就不写，避免串号
+        if (data.source == "scan" &&
+            data.name.isNotBlank() &&
+            account.name.isNotBlank() &&
+            data.name.trim() != account.name.trim()
+        ) {
+            LxnsAuthSession.consume()
+            hint = "扫到的是「${data.name}」，和所选账号「${account.name}」不一致，换一个账号或重新扫码"
+            hintError = true
+            return@LaunchedEffect
+        }
+        val fresh = data.scores.isNotEmpty()
+        if (fresh) store.replaceScores(data.scores)
         store.upsertAccount(
-            account.copy(rating = data.rating, updatedAt = System.currentTimeMillis())
+            account.copy(
+                name = data.name.trim().ifBlank { account.name },
+                rating = if (data.rating > 0) data.rating else account.rating,
+                iconId = if (data.iconId > 0) data.iconId else account.iconId,
+                plateId = if (data.plateId > 0) data.plateId else account.plateId,
+                refreshToken = data.refreshToken.ifBlank { account.refreshToken },
+                updatedAt = System.currentTimeMillis()
+            )
         )
         LxnsAuthSession.consume()
-        scope.showSnackThen(snack, "已更新 ${account.name}：${data.scores.size} 条成绩") {
+        val message = if (fresh) {
+            "已更新 ${account.name}：${data.scores.size} 条成绩"
+        } else {
+            "已更新 ${account.name} 的资料（这次没拿到成绩）"
+        }
+        scope.showSnackThen(snack, message) {
             nav.popBackStack()
         }
     }
 
     val sessionText = when (val s = authState) {
         LxnsAuthState.Idle -> ""
-        LxnsAuthState.Waiting -> "已打开落雪授权页，登录并同意后会自动更新"
+        LxnsAuthState.Waiting -> "正在向落雪拉取最新数据…"
         is LxnsAuthState.Failed -> s.message
         is LxnsAuthState.Imported -> "更新完成"
     }
@@ -319,7 +346,7 @@ fun UpdateAccountScreen(store: AppStore, nav: NavController) {
             MaiTopBar(onBack = { nav.popBackStack() }, title = "更新账号")
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "先选要更新的账号，再扫码确认身份；确认后重新走一次落雪授权，把成绩拉回来。",
+                text = "先选要更新的账号，再扫码确认身份；确认后直接向落雪拉最新资料和成绩，不会再打开授权页。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -418,7 +445,7 @@ fun UpdateAccountScreen(store: AppStore, nav: NavController) {
 
                 Spacer(Modifier.height(12.dp))
                 MaiButton(
-                    text = if (busy) "等待授权…" else "开始更新",
+                    text = if (busy) "正在更新…" else "开始更新",
                     icon = Icons.Rounded.Refresh,
                     style = MaiButtonStyle.Filled,
                     height = 48.dp,
@@ -438,7 +465,12 @@ fun UpdateAccountScreen(store: AppStore, nav: NavController) {
                             else -> {
                                 hint = ""
                                 hintError = false
-                                LxnsAuthSession.start(context, config.baseUrl, desktopToken)
+                                LxnsAuthSession.update(
+                                    config.baseUrl,
+                                    desktopToken,
+                                    qrText,
+                                    target.refreshToken
+                                )
                             }
                         }
                     },

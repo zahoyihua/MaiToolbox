@@ -357,6 +357,18 @@ class PcClient {
             .map { parseImport(it) }
     }
 
+    /** 静默更新：优先用扫码 ID 调开发者接口，失败再由电脑端用 refresh_token 兜底。 */
+    suspend fun lxnsUpdate(
+        baseUrl: String,
+        token: String,
+        scan: String,
+        refreshToken: String
+    ): Result<ImportResult> {
+        val body = JSONObject().put("scan", scan).put("refreshToken", refreshToken)
+        return request(baseUrl, "/api/lxns/update", "POST", token, body, readTimeoutMs = 40_000)
+            .map { parseImport(it) }
+    }
+
     private suspend fun request(
         baseUrl: String,
         path: String,
@@ -404,7 +416,13 @@ object PcBridgeHolder {
 data class ImportResult(
     val name: String,
     val rating: Int,
-    val scores: List<SongScore>
+    val scores: List<SongScore>,
+    /** 落雪刷新令牌，30 天有效且每次刷新都会换新的，必须存下来。 */
+    val refreshToken: String = "",
+    /** 这次数据是怎么来的：scan（扫码走开发者接口）或 refresh（用刷新令牌）。 */
+    val source: String = "",
+    val iconId: Int = 0,
+    val plateId: Int = 0
 )
 
 private fun parseImport(json: JSONObject): ImportResult {
@@ -414,7 +432,11 @@ private fun parseImport(json: JSONObject): ImportResult {
         rating = json.optInt("rating"),
         scores = (0 until arr.length()).mapNotNull { i ->
             arr.optJSONObject(i)?.let { SongScore.fromJson(it) }
-        }
+        },
+        refreshToken = json.optString("refreshToken"),
+        source = json.optString("source"),
+        iconId = json.optInt("iconId"),
+        plateId = json.optInt("plateId")
     )
 }
 

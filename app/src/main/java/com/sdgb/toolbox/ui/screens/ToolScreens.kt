@@ -526,10 +526,7 @@ data class ToolItem(
 
 val TOOL_ITEMS = listOf(
     ToolItem("rating", "Rating 计算器", "根据已记录的成绩估算 Rating 参考值", Icons.Rounded.Calculate),
-    ToolItem("insight", "成绩洞察", "统计已记录成绩的数量与完成度", Icons.Rounded.Insights),
-    ToolItem("ticket", "票券统计", "查看收藏品里记录的票券数量", Icons.Rounded.ConfirmationNumber),
-    ToolItem("export", "导出成绩", "把本机成绩导出为可复制文本", Icons.Rounded.CloudUpload),
-    ToolItem("style", "收藏品归类", "按类型统计本机收藏品", Icons.Rounded.Style)
+    ToolItem("export", "导出成绩", "把本机成绩导出为可复制文本", Icons.Rounded.CloudUpload)
 )
 
 @Composable
@@ -650,7 +647,7 @@ fun ToolDetailScreen(store: AppStore, nav: NavController, toolId: String) {
                 icon = Icons.Rounded.Add,
                 style = MaiButtonStyle.Filled,
                 onClick = {
-                    output = runTool(tool.id, scores, favorites)
+                    output = runTool(tool.id, scores)
                     scope.launch { snack.host.showSnackbar("${tool.name} 已执行") }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -678,25 +675,15 @@ fun ToolDetailScreen(store: AppStore, nav: NavController, toolId: String) {
 
 private fun runTool(
     id: String,
-    scores: List<com.sdgb.toolbox.data.SongScore>,
-    favorites: List<FavoriteItem>
+    scores: List<com.sdgb.toolbox.data.SongScore>
 ): String = when (id) {
     "rating" -> {
         val top = scores.sortedByDescending { it.achievement }.take(35)
         val avg = if (top.isEmpty()) 0 else top.map { it.achievement }.average().toInt()
         "参考 Rating：${avg / 100}\n按成绩最高的 ${top.size} 条计算，达成率均值 ${avg / 10000.0}%。"
     }
-    "insight" -> {
-        val played = scores.count { it.achievement > 0 }
-        "已记录 ${scores.size} 条成绩，其中 ${played} 条有达成率。\n" +
-            "最高达成率：${scores.maxOfOrNull { it.achievement }?.div(10000.0) ?: 0.0}%"
-    }
-    "ticket" -> "票券收藏 ${favorites.count { it.kind == 4 }} 件。"
     "export" -> scores.take(50).joinToString("\n") {
         "${it.name} · ${it.achievementText} · ${it.rankText}"
     }.ifBlank { "本机还没有成绩可以导出。" }
-    "style" -> FAVORITE_KINDS.mapIndexed { index, label ->
-        "$label：${favorites.count { it.kind == index }} 件"
-    }.joinToString("\n")
     else -> "这个工具还没有可执行的动作。"
 }

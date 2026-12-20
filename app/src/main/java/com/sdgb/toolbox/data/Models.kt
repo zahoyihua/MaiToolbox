@@ -22,7 +22,11 @@ data class MaiAccount(
     val rating: Int = 0,
     val playCount: Int = 0,
     val iconId: Int = 0,
+    /** 落雪名牌（背景板）ID，主页账号卡拿它当背景。 */
+    val plateId: Int = 0,
     val accessCode: String = "",
+    /** 落雪 OAuth 的 refresh_token，用来免授权更新；属于隐私凭据，只存本机。 */
+    val refreshToken: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -32,7 +36,9 @@ data class MaiAccount(
         put("rating", rating)
         put("playCount", playCount)
         put("iconId", iconId)
+        put("plateId", plateId)
         put("accessCode", accessCode)
+        put("refreshToken", refreshToken)
         put("updatedAt", updatedAt)
     }
 
@@ -44,7 +50,9 @@ data class MaiAccount(
             rating = o.optInt("rating", 0),
             playCount = o.optInt("playCount", 0),
             iconId = o.optInt("iconId", 0),
+            plateId = o.optInt("plateId", 0),
             accessCode = o.optString("accessCode", ""),
+            refreshToken = o.optString("refreshToken", ""),
             updatedAt = o.optLong("updatedAt", 0L)
         )
     }

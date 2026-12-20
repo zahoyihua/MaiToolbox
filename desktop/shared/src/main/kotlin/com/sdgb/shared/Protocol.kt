@@ -353,6 +353,7 @@ object Api {
     /** 成绩导入：落雪 OAuth 授权（需登录本服务）。 */
     const val OAUTH_LXNS_START = "/api/oauth/lxns/start"
     const val OAUTH_LXNS_EXCHANGE = "/api/oauth/lxns/exchange"
+    const val LXNS_UPDATE = "/api/lxns/update"
 
     const val VERSION = "1.0.0"
 }

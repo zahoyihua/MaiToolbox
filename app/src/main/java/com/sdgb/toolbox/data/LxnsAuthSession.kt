@@ -89,6 +89,17 @@ object LxnsAuthSession {
         }
     }
 
+    /** 静默更新：不打开浏览器，直接用扫码内容和 refresh_token 找落雪要新数据。 */
+    fun update(baseUrl: String, token: String, scan: String, refreshToken: String) {
+        if (running) return
+        _state.value = LxnsAuthState.Waiting
+        job = scope.launch {
+            PcBridgeHolder.client.lxnsUpdate(baseUrl, token, scan, refreshToken)
+                .onSuccess { _state.value = LxnsAuthState.Imported(it) }
+                .onFailure { _state.value = LxnsAuthState.Failed(it.message ?: "更新失败") }
+        }
+    }
+
     /** 用户点了「取消等待」，或者界面要重置时调用。 */
     fun cancel() {
         server?.close()

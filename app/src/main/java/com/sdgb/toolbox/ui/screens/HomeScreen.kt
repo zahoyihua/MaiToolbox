@@ -34,10 +34,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +62,7 @@ import com.sdgb.toolbox.ui.components.MainTab
 import com.sdgb.toolbox.ui.components.bouncyClickable
 import com.sdgb.toolbox.ui.components.rememberBarVisibleFor
 import com.sdgb.toolbox.ui.components.rememberMaiSnack
+import coil.compose.AsyncImage
 import androidx.navigation.NavController
 
 /** 屏幕 1：首页。头部账号卡 + 账号操作 + 数据轮播 + 三个工具入口。 */
@@ -178,6 +183,12 @@ fun HomeScreen(store: AppStore, nav: NavController) {
     }
 }
 
+/** 落雪上确认存在的名牌 ID，账号没绑名牌时随机挑一张当背景。 */
+private val PLATE_IDS = listOf(
+    100101, 100201, 100301, 100401, 100501, 100601, 100701,
+    350101, 350201, 350301
+)
+
 private data class HomeCard(
     val title: String,
     val value: String,
@@ -256,10 +267,14 @@ private fun HomeHeader(account: MaiAccount?, onClick: () -> Unit) {
                 .fillMaxSize()
                 .clip(RoundedCornerShape(20.dp))
                 .bouncyClickable(onClick = onClick)
-                .padding(16.dp)
         ) {
             if (account == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
@@ -290,43 +305,69 @@ private fun HomeHeader(account: MaiAccount?, onClick: () -> Unit) {
                     }
                 }
             } else {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                // 背景板：优先用账号自己的名牌，没有就随机挑一张
+                val plateId = remember(account.localId, account.plateId) {
+                    if (account.plateId > 0) account.plateId else PLATE_IDS.random()
+                }
+                AsyncImage(
+                    model = "https://assets.lxns.net/maimai/plate/$plateId.png",
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.10f), Color.Black.copy(alpha = 0.68f))
+                            )
+                        )
+                )
+                Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    // 头像与账号名放左上角
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(60.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
-                                .background(cs.surfaceContainerHighest),
+                                .background(Color.Black.copy(alpha = 0.28f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier.size(30.dp)
+                            if (account.iconId > 0) {
+                                AsyncImage(
+                                    model = "https://assets.lxns.net/maimai/icon/${account.iconId}.png",
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = account.name,
+                                fontSize = 25.sp,
+                                lineHeight = 32.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "maimai",
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = Color.White.copy(alpha = 0.82f)
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = account.name,
-                            fontSize = 25.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface,
-                            maxLines = 1
-                        )
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "maimai",
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
-                        color = cs.onSurfaceVariant
-                    )
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.fillMaxWidth()) {
                         HeaderCell("Rating", weight = 1.1f)
@@ -352,7 +393,7 @@ private fun androidx.compose.foundation.layout.RowScope.HeaderCell(text: String,
             text = text,
             fontSize = 16.sp,
             lineHeight = 22.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = Color.White.copy(alpha = 0.85f)
         )
     }
 }
@@ -364,7 +405,7 @@ private fun androidx.compose.foundation.layout.RowScope.HeaderValue(text: String
             text = text,
             fontSize = 12.sp,
             lineHeight = 16.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = Color.White,
             maxLines = 1
         )
     }
