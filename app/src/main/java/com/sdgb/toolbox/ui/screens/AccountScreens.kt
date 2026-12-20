@@ -462,6 +462,10 @@ fun UpdateAccountScreen(store: AppStore, nav: NavController) {
                                 hintError = true
                             }
 
+                            hintError -> {
+                                hint = "这个二维码不属于本机已有账号，先换一个账号，或去「添加账号」"
+                            }
+
                             else -> {
                                 hint = ""
                                 hintError = false

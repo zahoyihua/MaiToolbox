@@ -28,6 +28,8 @@ class ImportRoutes(private val ctx: ServerContext) {
 
     private val http = ctx.http
 
+    private val huali = HualiClient(ctx)
+
     /** 发出去还没换回来的 state，防止回调被伪造；10 分钟过期。 */
     private val states = ConcurrentHashMap<String, Long>()
 
@@ -177,6 +179,40 @@ class ImportRoutes(private val ctx: ServerContext) {
 
         var profile: JSONObject? = null
         var source = ""
+
+        // ① 扫码内容本身就是华立登录凭据：直接从华立官方接口拉最新成绩
+        if (scan.length >= 20) {
+            val data = huali.fetch(scan)
+                .onFailure {
+                    notes += "华立拉取失败：${it.message}"
+                    ctx.log("华立拉取失败：${it.message}")
+                }
+                .getOrNull()
+            if (data != null) {
+                val (scoreArr, skipped) = huali.toScoreJson(data)
+                if (scoreArr.length() > 0) {
+                    ctx.log("华立拉取成功：${data.name} ${scoreArr.length()} 条（曲名未匹配 $skipped）")
+                    http.respond(
+                        exchange, 200, JSONObject()
+                            .put("ok", true)
+                            .put("source", "huali")
+                            .put("name", data.name)
+                            .put("rating", data.rating)
+                            .put("count", scoreArr.length())
+                            .put("scores", scoreArr)
+                            .put("iconId", data.iconId)
+                            .put("plateId", data.plateId)
+                            .put("refreshToken", "")
+                            .put(
+                                "notes",
+                                if (skipped > 0) "有 $skipped 首华立曲名没对上曲库，已跳过" else ""
+                            )
+                    )
+                    return
+                }
+                notes += "华立给了 ${data.scores.size} 条成绩，但没有一首能对上曲库"
+            }
+        }
 
         // ① 扫码 ID → 开发者 API（好友码一般是 12 位，这里多试几种截取）
         val digits = scan.filter { it.isDigit() }
