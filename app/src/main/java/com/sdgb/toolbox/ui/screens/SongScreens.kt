@@ -586,6 +586,10 @@ fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            settings.userAgentString =
+                                settings.userAgentString.replace("; wv", "")
+                            android.webkit.CookieManager.getInstance()
+                                .setAcceptThirdPartyCookies(this, true)
                             webViewClient = android.webkit.WebViewClient()
                             loadUrl(url)
                             web = this

@@ -31,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -45,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,6 +67,8 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.sdgb.toolbox.data.AppStore
 import com.sdgb.toolbox.data.MaiAccount
+import com.sdgb.toolbox.data.PcBridgeHolder
+import com.sdgb.toolbox.data.PcConfig
 import com.sdgb.toolbox.nav.Routes
 import com.sdgb.toolbox.theme.GlassSurface
 import com.sdgb.toolbox.ui.components.ConnectedButtons
@@ -80,6 +85,202 @@ import com.sdgb.toolbox.ui.components.rememberMaiSnack
 import com.sdgb.toolbox.ui.components.showSnackThen
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+
+/* ──────────────────────────── 屏幕 14b：从查分器导入账号 ──────────────────────────── */
+
+/**
+ * 更新 / 添加账号：直接套用查分器，不再自己申请账号去网关取数。
+ *
+ * - 水鱼：公开查询，填用户名（一般是 QQ 号）就能拉全部成绩。
+ * - 落雪：要个人 API token，用户在落雪网站「个人 API」生成后填一次。
+ *
+ * 两家的成绩都由电脑端代理请求，手机端只负责把结果写进本地库。
+ */
+@Composable
+fun ImportAccountScreen(store: AppStore, nav: NavController) {
+    val config by store.pcConfig.collectAsState(initial = PcConfig())
+    val desktopToken by store.desktopToken.collectAsState(initial = "")
+    val snack = rememberMaiSnack()
+    val scope = rememberCoroutineScope()
+    var source by remember { mutableIntStateOf(0) }
+    var dfUser by remember { mutableStateOf("") }
+    var lxnsToken by remember { mutableStateOf("") }
+    var nickname by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+
+    val connected = config.baseUrl.isNotBlank() && desktopToken.isNotBlank()
+
+    fun runImport() {
+        if (busy) return
+        if (!connected) {
+            status = "先连接电脑端，成绩由电脑端去查分器取"
+            failed = true
+            return
+        }
+        val key = if (source == 0) dfUser.trim() else lxnsToken.trim()
+        if (key.isBlank()) {
+            status = if (source == 0) "请填水鱼用户名（QQ 号）" else "请填落雪个人 API token"
+            failed = true
+            return
+        }
+        busy = true
+        failed = false
+        status = "正在从查分器拉成绩，成绩多的账号要等十几秒…"
+        scope.launch {
+            val result = if (source == 0) {
+                PcBridgeHolder.client.importFromDivingFish(config.baseUrl, desktopToken, key)
+            } else {
+                PcBridgeHolder.client.importFromLxns(config.baseUrl, desktopToken, key)
+            }
+            busy = false
+            result.fold(
+                onSuccess = { data ->
+                    if (data.scores.isEmpty()) {
+                        failed = true
+                        status = "查分器里没有成绩，检查用户名是不是填错了"
+                    } else {
+                        store.replaceScores(data.scores)
+                        val name = nickname.trim().ifBlank { data.name.ifBlank { key } }
+                        store.upsertAccount(
+                            MaiAccount(
+                                userId = (if (source == 0) "divingfish:" else "lxns:") + key,
+                                name = name,
+                                rating = data.rating,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        scope.showSnackThen(snack, "已导入 ${data.scores.size} 条成绩") {
+                            nav.popBackStack()
+                        }
+                    }
+                },
+                onFailure = {
+                    failed = true
+                    status = it.message ?: "导入失败"
+                }
+            )
+        }
+    }
+
+    MaiScaffold(snack = snack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Spacer(Modifier.height(8.dp))
+            MaiTopBar(onBack = { nav.popBackStack() }, title = "更新 / 添加账号")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "从查分器直接拉成绩，不用再扫码。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+
+            ConnectedButtons(
+                items = listOf(
+                    "水鱼" to { source = 0 },
+                    "落雪" to { source = 1 }
+                ),
+                style = MaiButtonStyle.Tonal,
+                height = 44.dp
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            GlassSurface(modifier = Modifier.fillMaxWidth(), corner = 20.dp) {
+                Column(Modifier.padding(16.dp)) {
+                    if (source == 0) {
+                        MaiTextField(
+                            value = dfUser,
+                            onValueChange = { dfUser = it },
+                            label = "水鱼用户名",
+                            placeholder = "一般就是 QQ 号",
+                            leadingIcon = Icons.Rounded.Person
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "水鱼查分器是公开查询：填用户名就能拉到全部成绩，不需要密码。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        MaiTextField(
+                            value = lxnsToken,
+                            onValueChange = { lxnsToken = it },
+                            label = "落雪个人 API Token",
+                            placeholder = "在落雪网站「个人 API」里生成",
+                            leadingIcon = Icons.Rounded.Key
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "登录 maimai.lxns.net → 个人 API → 生成 token，粘贴到这里即可。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    MaiTextField(
+                        value = nickname,
+                        onValueChange = { nickname = it },
+                        label = "账号备注名（可留空）",
+                        placeholder = "留空就用查分器里的名字"
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    MaiButton(
+                        text = if (busy) "正在导入…" else "开始导入",
+                        icon = Icons.Rounded.CloudDownload,
+                        style = MaiButtonStyle.Filled,
+                        height = 48.dp,
+                        enabled = !busy,
+                        onClick = { runImport() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (status.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (failed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    if (!connected) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "当前没有连上电脑端，导入会失败。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            MaiButton(
+                text = "没有查分器账号，改用扫码添加",
+                icon = Icons.Rounded.QrCodeScanner,
+                style = MaiButtonStyle.Glass,
+                height = 48.dp,
+                onClick = { nav.navigate(Routes.SCAN_ADD) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
 
 /* ──────────────────────────── 屏幕 14：扫码 / 添加账号 ──────────────────────────── */
 
@@ -278,7 +479,7 @@ fun AccountSwitchScreen(store: AppStore, nav: NavController) {
                     text = "更新 / 添加账号",
                     icon = Icons.Rounded.Add,
                     style = MaiButtonStyle.Tonal,
-                    onClick = { nav.navigate(Routes.SCAN_ADD) },
+                    onClick = { nav.navigate(Routes.IMPORT) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

@@ -112,7 +112,7 @@ fun HomeScreen(store: AppStore, nav: NavController) {
 
             ConnectedButtons(
                 items = listOf(
-                    "更新/添加账号" to { nav.navigate(Routes.SCAN_ADD) },
+                    "更新/添加账号" to { nav.navigate(Routes.IMPORT) },
                     "更换账号" to { nav.navigate(Routes.ACCOUNT_SWITCH) }
                 ),
                 style = MaiButtonStyle.Tonal

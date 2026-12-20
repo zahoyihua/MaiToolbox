@@ -34,6 +34,7 @@ import com.sdgb.toolbox.ui.screens.ChartScreen
 import com.sdgb.toolbox.ui.screens.DifficultyScreen
 import com.sdgb.toolbox.ui.screens.FavoritesScreen
 import com.sdgb.toolbox.ui.screens.HomeScreen
+import com.sdgb.toolbox.ui.screens.ImportAccountScreen
 import com.sdgb.toolbox.ui.screens.LoginScreen
 import com.sdgb.toolbox.ui.screens.MapScreen
 import com.sdgb.toolbox.ui.screens.ProfileScreen
@@ -57,6 +58,7 @@ object Routes {
     const val CHART = "chart/{songId}/{level}"
     const val CHART_PREVIEW = "chartpreview?song={song}&kind={kind}&diff={diff}"
     const val SCAN_ADD = "scan_add"
+    const val IMPORT = "import"
     const val ACCOUNT_SWITCH = "switch"
     const val CAMERA = "camera"
     const val FAVORITES = "favorites"
@@ -157,6 +159,7 @@ private fun NavGraphBuilder.mainGraph(nav: NavHostController, store: AppStore) {
     composable(Routes.SONGS) { SongsScreen(store, nav) }
     composable(Routes.RENDER) { RenderScreen(store, nav) }
     composable(Routes.SCAN_ADD) { ScanAddScreen(store, nav) }
+    composable(Routes.IMPORT) { ImportAccountScreen(store, nav) }
     composable(Routes.ACCOUNT_SWITCH) { AccountSwitchScreen(store, nav) }
     composable(Routes.CAMERA) { CameraScreen(nav) }
     composable(Routes.FAVORITES) { FavoritesScreen(store, nav) }

@@ -831,7 +831,7 @@ fun ProfileScreen(store: AppStore, nav: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .bouncyClickable { nav.navigate(Routes.SCAN_ADD) }
+                                .bouncyClickable { nav.navigate(Routes.IMPORT) }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
