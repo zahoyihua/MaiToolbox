@@ -88,6 +88,7 @@ class ImportRoutes(private val ctx: ServerContext) {
         val state = body.optString("state").trim()
         if (code.isBlank()) return http.error(exchange, 400, "缺少授权码 code")
         if (state.isNotBlank() && states.remove(state) == null) {
+            ctx.log("落雪回调 state 无效或过期：$state")
             return http.error(exchange, 400, "授权已过期，请重新发起落雪登录")
         }
 
@@ -101,20 +102,29 @@ class ImportRoutes(private val ctx: ServerContext) {
         ).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
 
         val tokenJson = runCatching { postForm(TOKEN, form) }
+            .onFailure { ctx.log("落雪换令牌失败：${it.message}") }
             .getOrElse { return http.error(exchange, 502, "换取落雪令牌失败：${it.message}") }
         val access = unwrap(tokenJson).optString("access_token").trim()
-        if (access.isBlank()) return http.error(exchange, 502, "落雪没有返回 access_token，检查应用配置")
+        if (access.isBlank()) {
+            ctx.log("落雪换令牌没有 access_token，返回字段：${tokenJson.keys().asSequence().joinToString(",")}")
+            return http.error(exchange, 502, "落雪没有返回 access_token，检查应用配置")
+        }
 
         val player = runCatching { getJson(PLAYER, access) }
+            .onFailure { ctx.log("落雪玩家资料读取失败：${it.message}") }
             .getOrElse { return http.error(exchange, 502, "落雪账号信息读取失败：${it.message}") }
         val scoresRaw = runCatching { getText(SCORES, access) }
+            .onFailure { ctx.log("落雪成绩读取失败：${it.message}") }
             .getOrElse { return http.error(exchange, 502, "落雪成绩读取失败：${it.message}") }
 
-        // 落雪这里既可能返回 {"scores":[...]}，也可能直接给数组。
-        val charts = runCatching {
-            if (scoresRaw.trimStart().startsWith("[")) JSONArray(scoresRaw)
-            else unwrap(JSONObject(scoresRaw)).optJSONArray("scores") ?: JSONArray(scoresRaw)
-        }.getOrElse { return http.error(exchange, 502, "落雪返回的成绩格式不认识") }
+        // 落雪这里可能是数组、{"scores":[...]}，也可能带 data 包装或直接是空响应。
+        val charts = runCatching { parseScores(scoresRaw) }.getOrElse {
+            ctx.log("落雪成绩解析失败：${it.message}；返回片段：${scoresRaw.take(160)}")
+            return http.error(exchange, 502, "落雪返回的成绩格式不认识：${it.message}")
+        }
+        if (charts.length() == 0) {
+            ctx.log("落雪返回的成绩是空的；返回片段：${scoresRaw.take(160)}")
+        }
 
         val scores = JSONArray()
         for (i in 0 until charts.length()) {
@@ -184,6 +194,21 @@ class ImportRoutes(private val ctx: ServerContext) {
 
     /** 有的接口会把真正的内容包在 `data` 里，两种都认。 */
     private fun unwrap(json: JSONObject): JSONObject = json.optJSONObject("data") ?: json
+
+    /** 成绩响应可能是数组、`{scores:[...]}`、`{data:{scores:[...]}}` 或空响应。 */
+    private fun parseScores(raw: String): JSONArray {
+        val text = raw.trim().trimStart('\uFEFF')
+        if (text.isEmpty()) return JSONArray()
+        if (text.startsWith("[")) return JSONArray(text)
+        val root = JSONObject(text)
+        val data = root.optJSONObject("data")
+        return data?.optJSONArray("scores")
+            ?: root.optJSONArray("scores")
+            ?: data?.optJSONArray("data")
+            ?: root.optJSONArray("data")
+            ?: root.optJSONArray("items")
+            ?: JSONArray()
+    }
 
     private fun enc(raw: String): String =
         URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
