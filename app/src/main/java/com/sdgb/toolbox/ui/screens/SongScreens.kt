@@ -505,26 +505,29 @@ fun ChartScreen(nav: NavController, songId: Int, level: Int) {
 /* ──────────────────────────── 屏幕 13b：谱面预览（外接 AWMC） ──────────────────────────── */
 
 /**
- * 谱面预览：内嵌落雪官方的谱面预览页（maimai.lxns.net/chart）。
+ * 谱面预览：内嵌 AWMC 的预览页（v.awmc.cc），按落雪曲目 ID 取谱。
  *
- * 落雪用 chart_id 区分谱面：标准谱是 song_id，DX 谱是 song_id + 10000，宴会场大于 100000；
- * difficulty 是 0..4，对应 BASIC / ADVANCED / EXPERT / MASTER / Re:MASTER。
- * 页面不需要登录，谱面和音频直连 assets2；外部页面要播放音源，所以关掉手势限制。
+ * AWMC 的 diff 从 2 开始：2..6 对应 BASIC / ADVANCED / EXPERT / MASTER / Re:MASTER。
+ * 页面要自己播放音源，所以关掉「必须有用户手势才播放」的限制。
+ *
+ * 卡顿优化：WebView 只建一次并常驻，页面资源走磁盘缓存；再次打开同一首
+ * 或另一首都不用重新拉整套 JS 和音源，只换 URL 重绘。
  */
 @Composable
 fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
     val context = LocalContext.current
+    val chartKind = if (kind.equals("SD", true)) "standard" else "dx"
+    val url = "https://v.awmc.cc/?song=$song&kind=$chartKind&diff=${diff.coerceIn(0, 4) + 2}"
+
     var web by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    val isDx = !kind.equals("SD", true)
-    val chartId = if (isDx && song < 10000) song + 10000 else song
-    val difficulty = diff.coerceIn(0, 4)
-    val url = "https://maimai.lxns.net/chart?game=maimai&chart_id=$chartId&difficulty=$difficulty"
+    val progress by ChartWebViewHolder.progress
 
     DisposableEffect(Unit) {
         onDispose {
+            // 只停加载 + 暂停页面，不销毁：下次进来还能复用同一份已缓存的页面
             runCatching {
+                web?.onPause()
                 web?.stopLoading()
-                web?.destroy()
             }
             web = null
         }
@@ -545,7 +548,7 @@ fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "谱面数据来源 落雪查分器",
+                    text = "谱面数据来源 AWMC",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -573,29 +576,35 @@ fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
                     }
                 )
             }
+            // 细进度条：加载时不再像卡死一样白屏
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((progress / 100f).coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
             if (song <= 0) {
                 EmptyHint(
                     icon = Icons.Rounded.MusicNote,
                     title = "没对上落雪曲目编号",
-                    body = "这首曲子在水鱼和落雪的曲库里名字对不上，暂时打不开谱面预览"
+                    body = "曲库里没找到对应的落雪编号，暂时打不开谱面预览"
                 )
             } else {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        android.webkit.WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.userAgentString =
-                                settings.userAgentString.replace("; wv", "")
-                            android.webkit.CookieManager.getInstance()
-                                .setAcceptThirdPartyCookies(this, true)
-                            webViewClient = android.webkit.WebViewClient()
-                            loadUrl(url)
-                            web = this
+                        ChartWebViewHolder.obtain(ctx).also { view ->
+                            ChartWebViewHolder.progress.intValue = 0
+                            view.onResume()
+                            view.loadUrl(url)
+                            web = view
                         }
                     }
                 )
@@ -604,7 +613,50 @@ fun ChartPreviewScreen(nav: NavController, song: Int, kind: String, diff: Int) {
     }
 }
 
-/* ──────────────────────────── 屏幕 7b：曲目详情（水鱼谱面数据） ──────────────────────────── */
+/**
+ * 常驻的谱面 WebView。
+ *
+ * 每开一次就新建 WebView 会重新解析 JS、重新拉音源，切换曲目时明显发卡；
+ * 这里只保留一个实例，用 applicationContext，页面资源交给磁盘缓存。
+ */
+private object ChartWebViewHolder {
+    /** 加载进度：页面回调里写，界面上读。 */
+    val progress = androidx.compose.runtime.mutableIntStateOf(0)
+
+    private var cached: android.webkit.WebView? = null
+
+    fun obtain(context: android.content.Context): android.webkit.WebView {
+        val view = cached ?: create(context).also { cached = it }
+        // 从上一个界面摘下来再挂到当前界面，避免 child already has a parent
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        return view
+    }
+
+    private fun create(context: android.content.Context): android.webkit.WebView =
+        android.webkit.WebView(context.applicationContext).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            // 静态资源优先走磁盘缓存，第二次打开基本秒进
+            settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
+            settings.userAgentString = settings.userAgentString.replace("; wv", "")
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webViewClient = android.webkit.WebViewClient()
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
+                    ChartWebViewHolder.progress.intValue = newProgress
+                }
+            }
+        }
+}
+
+/* ──────────────────────────── 屏幕 7b：曲目详情（落雪谱面数据） ──────────────────────────── */
 
 private val DIFF_ACCENTS = listOf(
     Color(0xFF43A047),
